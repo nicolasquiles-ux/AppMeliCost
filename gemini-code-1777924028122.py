@@ -1065,7 +1065,8 @@ def consultar_ofertas_ean_para_matriz(ean_limpio: str, descripcion: str, headers
 
 def dataframe_a_excel_bytes(df: pd.DataFrame, sheet_name: str = "Datos") -> bytes:
     output = io.BytesIO()
-    safe_sheet = re.sub(r"[\[\]\:\*\?\/\]", "_", str(sheet_name or "Datos"))[:31]
+    raw_name = str(sheet_name or "Datos").strip()
+    safe_sheet = re.sub(r"[\[\]:*?/\\]", "_", raw_name).strip("'")[:31] or "Datos"
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
         df.to_excel(writer, index=False, sheet_name=safe_sheet)
     return output.getvalue()
