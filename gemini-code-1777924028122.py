@@ -11,7 +11,7 @@ import requests
 import streamlit as st
 from PIL import Image, ImageOps
 
-APP_VERSION = "v196.1"
+APP_VERSION = "v196.2"
 
 st.set_page_config(
     page_title=f"NQ Sales Intelligence Matrix Pro ({APP_VERSION})",
@@ -309,41 +309,6 @@ if "active_tab" not in st.session_state:
     st.session_state["active_tab"] = 0
 if "tarifas_actualizadas_api" not in st.session_state:
     st.session_state["tarifas_actualizadas_api"] = False
-if "ultimos_errores_api" not in st.session_state:
-    st.session_state["ultimos_errores_api"] = []
-
-
-def registrar_estado_http_meli(url: str, status_code: int, detalle: str = "") -> None:
-    if status_code == 200:
-        return
-    entrada = {
-        "url": url,
-        "status": status_code,
-        "detalle": (detalle or "")[:240],
-        "hora": time.strftime("%H:%M:%S"),
-    }
-    errores = list(st.session_state.get("ultimos_errores_api", []))
-    errores = [e for e in errores if not (e.get("url") == url and e.get("status") == status_code)]
-    errores.insert(0, entrada)
-    st.session_state["ultimos_errores_api"] = errores[:12]
-
-
-def interpretar_codigo_http_meli(status_code: int, tiene_token: bool) -> str:
-    if status_code == 401:
-        return "401 No autorizado: el access_token es inválido, expiró o falta."
-    if status_code == 403:
-        if not tiene_token:
-            return "403 Prohibido: falta access_token o el endpoint restringe el acceso sin autenticación."
-        return "403 Prohibido: el token no tiene permisos/scopes para el recurso o el endpoint bloquea la consulta."
-    if status_code == 404:
-        return "404 No encontrado: el ID o recurso consultado no existe."
-    if status_code == 429:
-        return "429 Límite de consultas excedido: reducir frecuencia o pausar entre lotes."
-    if status_code >= 500:
-        return f"{status_code} Error temporal de Mercado Libre: reintentar más tarde."
-    if status_code == 0:
-        return "Error de conexión de red o tiempo de espera agotado."
-    return f"HTTP {status_code}"
 
 
 def get_meli_headers(token: str = "") -> Dict[str, str]:
@@ -371,7 +336,7 @@ def http_get_con_reintentos(
     timeout: int = 8,
     max_reintentos: int = 2,
 ) -> Optional[requests.Response]:
-    hdrs = headers or get_meli_headers(st.session_state.get("access_token", ""))
+    hdrs = headers or get_meli_headers()
     last_resp: Optional[requests.Response] = None
     for intento in range(max_reintentos + 1):
         try:
@@ -382,77 +347,12 @@ def http_get_con_reintentos(
             if resp.status_code in (429, 500, 502, 503, 504) and intento < max_reintentos:
                 time.sleep(0.35 * (intento + 1))
                 continue
-            registrar_estado_http_meli(url, resp.status_code, resp.text or "")
             return resp
-        except Exception as exc:
+        except Exception:
             if intento < max_reintentos:
                 time.sleep(0.35 * (intento + 1))
                 continue
-            registrar_estado_http_meli(url, 0, str(exc))
     return last_resp
-
-
-def obtener_items_multiget_meli(
-    ids_chunk: List[str],
-    headers: Dict[str, str],
-    attributes: Optional[str] = None,
-    diagnostico: Optional[List[str]] = None,
-) -> Tuple[List[Dict[str, Any]], str]:
-    """
-    Consulta /items/bulk?ids=... como endpoint principal y cae a /items?ids=...
-    si el bulk devuelve error o no trae cuerpos válidos.
-    Retorna (lista_de_bodies, endpoint_usado).
-    """
-    limpios = [str(x).strip() for x in ids_chunk if str(x).strip()]
-    if not limpios:
-        return [], "ninguno"
-
-    ids_str = ",".join(limpios[:20])
-    attr_query = f"&attributes={attributes}" if attributes else ""
-
-    url_bulk = f"https://api.mercadolibre.com/items/bulk?ids={ids_str}{attr_query}"
-    res_bulk = http_get_con_reintentos(url_bulk, headers=headers, timeout=8, max_reintentos=1)
-    bodies: List[Dict[str, Any]] = []
-
-    if res_bulk is not None:
-        if diagnostico is not None:
-            diagnostico.append(f"/items/bulk -> HTTP {res_bulk.status_code}")
-        if res_bulk.status_code == 200:
-            try:
-                data_b = res_bulk.json()
-                if isinstance(data_b, list):
-                    for entry in data_b:
-                        if isinstance(entry, dict) and entry.get("code") == 200 and isinstance(entry.get("body"), dict):
-                            bodies.append(entry["body"])
-                elif isinstance(data_b, dict) and isinstance(data_b.get("results"), list):
-                    for entry in data_b["results"]:
-                        if isinstance(entry, dict):
-                            b_obj = entry.get("body") if isinstance(entry.get("body"), dict) else entry
-                            if isinstance(b_obj, dict) and b_obj.get("id"):
-                                bodies.append(b_obj)
-            except Exception:
-                bodies = []
-            if bodies:
-                return bodies, "/items/bulk"
-
-    url_items = f"https://api.mercadolibre.com/items?ids={ids_str}{attr_query}"
-    res_items = http_get_con_reintentos(url_items, headers=headers, timeout=8, max_reintentos=1)
-    if res_items is not None:
-        if diagnostico is not None:
-            diagnostico.append(f"/items (fallback) -> HTTP {res_items.status_code}")
-        if res_items.status_code == 200:
-            try:
-                data_i = res_items.json()
-                if isinstance(data_i, list):
-                    for entry in data_i:
-                        if isinstance(entry, dict) and entry.get("code") == 200 and isinstance(entry.get("body"), dict):
-                            bodies.append(entry["body"])
-            except Exception:
-                bodies = []
-            if bodies:
-                return bodies, "/items (fallback)"
-
-    return [], "/items/bulk -> /items"
 
 
 def obtener_url_login_meli() -> str:
@@ -474,10 +374,8 @@ def intercambiar_code_por_token(code: str) -> Tuple[bool, Any]:
         if res.status_code == 200:
             return True, res.json()
         err_data = res.json() if res.content else {}
-        registrar_estado_http_meli(url, res.status_code, str(err_data))
         return False, err_data.get("message", f"Error HTTP {res.status_code}")
     except Exception as e:
-        registrar_estado_http_meli(url, 0, str(e))
         return False, str(e)
 
 
@@ -499,13 +397,10 @@ def refrescar_access_token_meli(refresh_tok: str) -> Tuple[bool, str]:
             st.session_state["access_token"] = data.get("access_token", "")
             if data.get("refresh_token"):
                 st.session_state["refresh_token"] = data["refresh_token"]
-            st.cache_data.clear()
             return True, "OK"
         err_data = res.json() if res.content else {}
-        registrar_estado_http_meli(url, res.status_code, str(err_data))
         return False, err_data.get("message", f"HTTP {res.status_code}")
     except Exception as e:
-        registrar_estado_http_meli(url, 0, str(e))
         return False, str(e)
 
 
@@ -531,7 +426,6 @@ if code_auth and not st.session_state["access_token"]:
     with st.spinner("Autenticando con Mercado Libre y actualizando tarifas..."):
         exito, token_resp = intercambiar_code_por_token(code_auth)
         if exito:
-            st.cache_data.clear()
             st.session_state["access_token"] = token_resp.get("access_token", "")
             st.session_state["refresh_token"] = token_resp.get("refresh_token", "")
             st.session_state["user_info"] = obtener_perfil_meli(st.session_state["access_token"])
@@ -985,7 +879,7 @@ def resolver_vendedor_nickname_oficial(seller_id: Any, access_token: str = "") -
 
 
 # ------------------------------------------------------------------------------
-# FUNCIONES PARA COMPLETADO DE MATRIZ (.XLSX) DESDE API DE MELI (v196.1)
+# FUNCIONES PARA COMPLETADO DE MATRIZ (.XLSX) DESDE API DE MELI (v196.2)
 # ------------------------------------------------------------------------------
 def normalizar_ean_matriz(valor: Any) -> str:
     if pd.isna(valor):
@@ -1062,28 +956,21 @@ def consultar_ofertas_ean_para_matriz(ean_limpio: str, descripcion: str, headers
     raw_items: List[Dict[str, Any]] = []
     catalog_id = ""
     estado_origen = "SIN_MATCH"
-    ultimo_status_restringido = ""
 
     if ean_limpio:
         url_ean = f"https://api.mercadolibre.com/products/search?status=active&site_id=MLA&product_identifier={ean_limpio}"
         res_p = http_get_con_reintentos(url_ean, headers=headers, timeout=8, max_reintentos=1)
-        if res_p is not None:
-            if res_p.status_code == 200:
-                p_results = res_p.json().get("results", []) or []
-                if p_results:
-                    catalog_id = p_results[0].get("id", "")
-            elif res_p.status_code in (401, 403):
-                ultimo_status_restringido = f"HTTP_{res_p.status_code}"
+        if res_p is not None and res_p.status_code == 200:
+            p_results = res_p.json().get("results", []) or []
+            if p_results:
+                catalog_id = p_results[0].get("id", "")
 
     if catalog_id:
         res_pi = http_get_con_reintentos(f"https://api.mercadolibre.com/products/{catalog_id}/items", headers=headers, timeout=8, max_reintentos=1)
-        if res_pi is not None:
-            if res_pi.status_code == 200:
-                raw_items = res_pi.json().get("results", []) or []
-                if raw_items:
-                    estado_origen = f"API_CATALOGO ({catalog_id})"
-            elif res_pi.status_code in (401, 403):
-                ultimo_status_restringido = f"HTTP_{res_pi.status_code}"
+        if res_pi is not None and res_pi.status_code == 200:
+            raw_items = res_pi.json().get("results", []) or []
+            if raw_items:
+                estado_origen = f"API_CATALOGO ({catalog_id})"
 
     if not raw_items and descripcion.strip():
         q_desc = " ".join(descripcion.strip().split()[:6])
@@ -1093,20 +980,17 @@ def consultar_ofertas_ean_para_matriz(ean_limpio: str, descripcion: str, headers
             timeout=8,
             max_reintentos=1,
         )
-        if res_pq is not None:
-            if res_pq.status_code == 200:
-                pq_res = res_pq.json().get("results", []) or []
-                if pq_res:
-                    cat_alt = pq_res[0].get("id", "")
-                    if cat_alt:
-                        res_pi2 = http_get_con_reintentos(f"https://api.mercadolibre.com/products/{cat_alt}/items", headers=headers, timeout=8, max_reintentos=1)
-                        if res_pi2 is not None and res_pi2.status_code == 200:
-                            raw_items = res_pi2.json().get("results", []) or []
-                            if raw_items:
-                                catalog_id = cat_alt
-                                estado_origen = f"API_TEXTO ({cat_alt})"
-            elif res_pq.status_code in (401, 403):
-                ultimo_status_restringido = f"HTTP_{res_pq.status_code}"
+        if res_pq is not None and res_pq.status_code == 200:
+            pq_res = res_pq.json().get("results", []) or []
+            if pq_res:
+                cat_alt = pq_res[0].get("id", "")
+                if cat_alt:
+                    res_pi2 = http_get_con_reintentos(f"https://api.mercadolibre.com/products/{cat_alt}/items", headers=headers, timeout=8, max_reintentos=1)
+                    if res_pi2 is not None and res_pi2.status_code == 200:
+                        raw_items = res_pi2.json().get("results", []) or []
+                        if raw_items:
+                            catalog_id = cat_alt
+                            estado_origen = f"API_TEXTO ({cat_alt})"
 
     if not raw_items:
         q_term = ean_limpio or descripcion.strip()
@@ -1122,8 +1006,8 @@ def consultar_ofertas_ean_para_matriz(ean_limpio: str, descripcion: str, headers
                     raw_items = res_q.json().get("results", []) or []
                     if raw_items:
                         estado_origen = "API_SEARCH"
-                elif res_q.status_code in (401, 403):
-                    ultimo_status_restringido = f"HTTP_{res_q.status_code}"
+                elif res_q.status_code == 403:
+                    estado_origen = "BLOQUEO_403"
 
     ids_items = []
     for r in raw_items[:20]:
@@ -1135,10 +1019,12 @@ def consultar_ofertas_ean_para_matriz(ean_limpio: str, descripcion: str, headers
     if ids_items:
         for i in range(0, len(ids_items), 20):
             chunk = ids_items[i : i + 20]
-            bodies_b, _ = obtener_items_multiget_meli(chunk, headers=headers)
-            for b in bodies_b:
-                if b.get("id"):
-                    detalles_map[b.get("id", "")] = b
+            res_m = http_get_con_reintentos(f"https://api.mercadolibre.com/items?ids={','.join(chunk)}", headers=headers, timeout=8, max_reintentos=1)
+            if res_m is not None and res_m.status_code == 200:
+                for entry in res_m.json():
+                    if entry.get("code") == 200:
+                        b = entry.get("body", {})
+                        detalles_map[b.get("id", "")] = b
 
     ofertas: List[Dict[str, Any]] = []
     for r in raw_items[:20]:
@@ -1174,15 +1060,12 @@ def consultar_ofertas_ean_para_matriz(ean_limpio: str, descripcion: str, headers
         )
 
     ofertas.sort(key=lambda x: x["price"])
-    if not ofertas and ultimo_status_restringido:
-        return [], ultimo_status_restringido
     return ofertas, estado_origen
 
 
 def dataframe_a_excel_bytes(df: pd.DataFrame, sheet_name: str = "Datos") -> bytes:
     output = io.BytesIO()
-    raw_name = str(sheet_name or "Datos").strip()
-    safe_sheet = re.sub(r"[\[\]:*?/\\]", "_", raw_name).strip("'")[:31] or "Datos"
+    safe_sheet = re.sub(r"[\[\]\:\*\?\/\]", "_", str(sheet_name or "Datos"))[:31]
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
         df.to_excel(writer, index=False, sheet_name=safe_sheet)
     return output.getvalue()
@@ -1269,7 +1152,7 @@ def buscar_publicaciones_similares_por_imagen(
                             }
                         )
                 else:
-                    diag["error"] = interpretar_codigo_http_meli(res_p.status_code, bool(access_token))
+                    diag["error"] = res_p.text[:200]
 
         if not candidatos and q_clean:
             url_s = f"https://api.mercadolibre.com/sites/MLA/search?q={requests.utils.quote(q_clean)}&limit=15"
@@ -1294,7 +1177,7 @@ def buscar_publicaciones_similares_por_imagen(
                             }
                         )
                 else:
-                    diag["error"] = interpretar_codigo_http_meli(res_s.status_code, bool(access_token))
+                    diag["error"] = res_s.text[:200]
 
     vec_ref = _calcular_huella_visual(img_bytes) if img_bytes else None
     filas: List[Dict[str, Any]] = []
@@ -1334,12 +1217,11 @@ def buscar_publicaciones_similares_por_imagen(
 # RADIOGRAFÍA MLA & ANÁLISIS DE MERCADO (SOLAPA 3)
 # ------------------------------------------------------------------------------
 @st.cache_data(ttl=900)
-def analizar_mla_y_mercado(query_mla: str, access_token: str = "") -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], str]:
+def analizar_mla_y_mercado(query_mla: str, access_token: str = "") -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
     headers = get_meli_headers(access_token)
     parsed = extraer_ids_meli_avanzado(query_mla)
     item_foco: Optional[Dict[str, Any]] = None
     catalog_id = parsed.get("catalog_id", "")
-    aviso_auth = ""
 
     for cand_id in [x for x in [parsed.get("item_id"), parsed.get("alt_item_id")] if x]:
         res_it = http_get_con_reintentos(f"https://api.mercadolibre.com/items/{cand_id}", headers=headers, timeout=8)
@@ -1365,18 +1247,14 @@ def analizar_mla_y_mercado(query_mla: str, access_token: str = "") -> Tuple[Opti
                 "permalink": construir_url_canonica_meli(b.get("id", cand_id), b.get("permalink", ""), catalog_id),
             }
             break
-        elif res_it is not None and res_it.status_code in (401, 403):
-            aviso_auth = interpretar_codigo_http_meli(res_it.status_code, bool(access_token))
 
     q_busq = catalog_id or (item_foco["title"] if item_foco else parsed["raw"])
-    _, _, items_mercado, fuente_m, _ = buscar_competencia_integral_ean(
+    _, _, items_mercado, _, _ = buscar_competencia_integral_ean(
         q_busq,
         access_token=access_token,
         titulo_gold=item_foco["title"] if item_foco else "",
     )
-    if not items_mercado and not aviso_auth and fuente_m == "sin_resultados_o_bloqueado":
-        aviso_auth = interpretar_codigo_http_meli(403, bool(access_token))
-    return item_foco, items_mercado, aviso_auth
+    return item_foco, items_mercado
 
 
 # ------------------------------------------------------------------------------
@@ -1616,25 +1494,29 @@ def buscar_competencia_integral_ean(
     if list_ids:
         for i in range(0, len(list_ids), 20):
             chunk = list_ids[i : i + 20]
-            bodies_m, ep_m = obtener_items_multiget_meli(chunk, headers=headers, diagnostico=diagnostico)
-            for b in bodies_m:
-                it_id = b.get("id")
-                stk = int(b.get("available_quantity", 0))
-                vars_list = b.get("variations", [])
-                if vars_list and isinstance(vars_list, list):
-                    stk_vars = sum(int(v.get("available_quantity", 0)) for v in vars_list if isinstance(v, dict))
-                    if stk_vars > 0:
-                        stk = stk_vars
-                detalles_dict[it_id] = {
-                    "title_real": b.get("title", ""),
-                    "stock_real": stk,
-                    "sold_real": int(b.get("sold_quantity", 0)),
-                    "price_real": float(b.get("price", 0.0)),
-                    "category_real": b.get("category_id", "MLA4765"),
-                    "permalink_real": b.get("permalink", ""),
-                    "seller_id": b.get("seller_id"),
-                    "endpoint_multiget": ep_m,
-                }
+            ids_str = ",".join(chunk)
+            url_multiget = f"https://api.mercadolibre.com/items?ids={ids_str}"
+            res_m = http_get_con_reintentos(url_multiget, headers=headers, timeout=8)
+            if res_m is not None and res_m.status_code == 200:
+                for entry in res_m.json():
+                    if entry.get("code") == 200:
+                        b = entry.get("body", {})
+                        it_id = b.get("id")
+                        stk = int(b.get("available_quantity", 0))
+                        vars_list = b.get("variations", [])
+                        if vars_list and isinstance(vars_list, list):
+                            stk_vars = sum(int(v.get("available_quantity", 0)) for v in vars_list if isinstance(v, dict))
+                            if stk_vars > 0:
+                                stk = stk_vars
+                        detalles_dict[it_id] = {
+                            "title_real": b.get("title", ""),
+                            "stock_real": stk,
+                            "sold_real": int(b.get("sold_quantity", 0)),
+                            "price_real": float(b.get("price", 0.0)),
+                            "category_real": b.get("category_id", "MLA4765"),
+                            "permalink_real": b.get("permalink", ""),
+                            "seller_id": b.get("seller_id"),
+                        }
 
     items_procesados: List[Dict[str, Any]] = []
     for r in raw_items[:50]:
@@ -1971,7 +1853,7 @@ def extraer_ficha_completa_meli(query_builder: str, access_token: str = "") -> D
                         res_data["descripcion"] = txt_desc
                 break
             elif res_item is not None:
-                errores_http.append(f"/items/{i_id} -> {interpretar_codigo_http_meli(res_item.status_code, bool(access_token))}")
+                errores_http.append(f"/items/{i_id} -> HTTP {res_item.status_code}")
 
         if not res_data["exito_externo"]:
             ok_web = extraer_web_fallback_universal(parsed_meli, res_data)
@@ -2011,19 +1893,16 @@ with st.sidebar:
 
     if st.button("🧹 Limpiar Caché de Consultas", use_container_width=True):
         st.cache_data.clear()
-        st.session_state["ultimos_errores_api"] = []
-        st.success("✅ Caché y registro de errores limpiados.")
+        st.success("✅ Caché limpiada.")
         st.rerun()
 
     st.markdown("---")
     st.subheader("🔗 Conexión Mercado Libre")
 
     manual_token = st.text_input("Access Token Directo (Opcional)", value=st.session_state["access_token"], type="password")
-    if manual_token.strip() != st.session_state["access_token"]:
-        st.cache_data.clear()
+    if manual_token != st.session_state["access_token"]:
         st.session_state["access_token"] = manual_token.strip()
         st.session_state["user_info"] = obtener_perfil_meli(st.session_state["access_token"])
-        st.session_state["tarifas_actualizadas_api"] = False
         sincronizar_tarifas_financiacion_meli(st.session_state["access_token"])
         st.rerun()
 
@@ -2045,7 +1924,6 @@ with st.sidebar:
             st.success("¡Tarifas sincronizadas con MeLi!")
             st.rerun()
         if st.button("Desconectar MeLi"):
-            st.cache_data.clear()
             st.session_state["access_token"] = ""
             st.session_state["refresh_token"] = ""
             st.session_state["user_info"] = {}
@@ -2055,11 +1933,6 @@ with st.sidebar:
         st.warning("⚠️ Sin conexión activa")
         url_auth = obtener_url_login_meli()
         st.link_button("🔗 CONECTAR CON MERCADO LIBRE", url_auth, type="primary", use_container_width=True)
-
-    if st.session_state.get("ultimos_errores_api"):
-        with st.expander(f"⚠️ Últimos estados HTTP ({len(st.session_state['ultimos_errores_api'])})", expanded=False):
-            for err_item in st.session_state["ultimos_errores_api"][:5]:
-                st.caption(f"[{err_item['hora']}] HTTP {err_item['status']} — {err_item['url']}")
 
     st.markdown("---")
     st.subheader("📁 Centro Unificado de Cargas")
@@ -2446,7 +2319,6 @@ elif tab_activa == 1:
                 hide_index=True,
             )
         else:
-            st.warning(f"⚠️ {interpretar_codigo_http_meli(403, bool(st.session_state['access_token']))}")
             st.info(f"ℹ️ No se encontraron publicaciones activas en Mercado Libre para **{desc_m or query_mon.strip()}**.")
             url_directa_meli = (
                 f"https://www.mercadolibre.com.ar/p/{cat_id_m}"
@@ -2479,12 +2351,7 @@ elif tab_activa == 2:
 
     if query_mla_mkt and query_mla_mkt.strip():
         with st.spinner("Consultando API de Mercado Libre y analizando métricas del ítem y su competencia..."):
-            item_foco, items_mercado, aviso_auth_mla = analizar_mla_y_mercado(
-                query_mla_mkt.strip(), st.session_state["access_token"]
-            )
-
-        if aviso_auth_mla:
-            st.warning(f"⚠️ {aviso_auth_mla}")
+            item_foco, items_mercado = analizar_mla_y_mercado(query_mla_mkt.strip(), st.session_state["access_token"])
 
         if item_foco:
             cat_nombre_foco = obtener_nombre_categoria_meli(item_foco["category_id"])
@@ -3018,12 +2885,10 @@ elif tab_activa == 5:
                             st.markdown(f"🔗 [Ver Publicación en Mercado Libre]({permalink})")
                     else:
                         err_resp = res_api.json() if res_api.content else {}
-                        registrar_estado_http_meli("https://api.mercadolibre.com/items", res_api.status_code, str(err_resp))
                         st.error(f"Error API MeLi ({res_api.status_code}): {err_resp.get('message', res_api.text)}")
                         if "cause" in err_resp:
                             st.write("📋 Detalle técnico retornado por la API:", err_resp.get("cause"))
             except Exception as e:
-                registrar_estado_http_meli("https://api.mercadolibre.com/items", 0, str(e))
                 st.error(f"Error de conexión: {e}")
 
 # ------------------------------------------------------------------------------
@@ -3031,7 +2896,7 @@ elif tab_activa == 5:
 # ------------------------------------------------------------------------------
 elif tab_activa == 6:
     st.header("🛡️ Modo Defensivo & Repricing Automático de Tus Publicaciones")
-    st.caption("Monitoreo en vivo de tus publicaciones activas en MeLi vía /users/{id}/items/search + /items/bulk, con cálculo de piso anti-pérdida.")
+    st.caption("Monitoreo en vivo de tus publicaciones activas en MeLi, comparación con el BuyBox/competencia y cálculo de piso anti-pérdida.")
 
     token_defensivo = st.session_state["access_token"]
     if not token_defensivo:
@@ -3041,11 +2906,7 @@ elif tab_activa == 6:
         if not user_id_activo:
             me_res = http_get_con_reintentos("https://api.mercadolibre.com/users/me", headers=get_meli_headers(token_defensivo), timeout=5)
             if me_res is not None and me_res.status_code == 200:
-                me_json = me_res.json()
-                st.session_state["user_info"] = me_json
-                user_id_activo = me_json.get("id")
-            elif me_res is not None:
-                st.error(interpretar_codigo_http_meli(me_res.status_code, True))
+                user_id_activo = me_res.json().get("id")
 
         col_def1, col_def2 = st.columns([3, 1])
         with col_def1:
@@ -3054,7 +2915,7 @@ elif tab_activa == 6:
             btn_escanear_mis_pubs = st.button("🛡️ ESCANEAR MIS PUBLICACIONES", type="primary", use_container_width=True)
 
         if btn_escanear_mis_pubs or "mis_pubs_cache" in st.session_state:
-            if btn_escanear_mis_pubs and user_id_activo:
+            if btn_escanear_mis_pubs:
                 with st.spinner("Obteniendo tus publicaciones activas desde la API de Mercado Libre..."):
                     url_search_my_items = f"https://api.mercadolibre.com/users/{user_id_activo}/items/search?status=active&limit=50"
                     res_my = http_get_con_reintentos(url_search_my_items, headers=get_meli_headers(token_defensivo), timeout=10)
@@ -3063,26 +2924,33 @@ elif tab_activa == 6:
                         mis_items_detalles: List[Dict[str, Any]] = []
                         if my_ids:
                             for i in range(0, len(my_ids), 20):
-                                chunk_ids = my_ids[i : i + 20]
-                                bodies_def, _ = obtener_items_multiget_meli(chunk_ids, headers=get_meli_headers(token_defensivo))
-                                for b in bodies_def:
-                                    mis_items_detalles.append(
-                                        {
-                                            "id": b.get("id"),
-                                            "title": b.get("title"),
-                                            "price": float(b.get("price", 0.0)),
-                                            "stock": int(b.get("available_quantity", 0)),
-                                            "permalink": construir_url_canonica_meli(
-                                                b.get("id"), b.get("permalink", ""), b.get("catalog_product_id", "")
-                                            ),
-                                            "catalog_product_id": b.get("catalog_product_id", ""),
-                                        }
-                                    )
+                                chunk_ids = ",".join(my_ids[i : i + 20])
+                                multi_res = http_get_con_reintentos(
+                                    f"https://api.mercadolibre.com/items?ids={chunk_ids}",
+                                    headers=get_meli_headers(token_defensivo),
+                                    timeout=8,
+                                )
+                                if multi_res is not None and multi_res.status_code == 200:
+                                    for entry in multi_res.json():
+                                        if entry.get("code") == 200:
+                                            b = entry.get("body", {})
+                                            mis_items_detalles.append(
+                                                {
+                                                    "id": b.get("id"),
+                                                    "title": b.get("title"),
+                                                    "price": float(b.get("price", 0.0)),
+                                                    "stock": int(b.get("available_quantity", 0)),
+                                                    "permalink": construir_url_canonica_meli(
+                                                        b.get("id"), b.get("permalink", ""), b.get("catalog_product_id", "")
+                                                    ),
+                                                    "catalog_product_id": b.get("catalog_product_id", ""),
+                                                }
+                                            )
                         st.session_state["mis_pubs_cache"] = mis_items_detalles
                     elif res_my is not None:
-                        st.error(interpretar_codigo_http_meli(res_my.status_code, True))
+                        st.error(f"Error al obtener tus publicaciones (HTTP {res_my.status_code})")
                     else:
-                        st.error(interpretar_codigo_http_meli(0, True))
+                        st.error("Error de conexión al consultar publicaciones.")
 
             mis_pubs = st.session_state.get("mis_pubs_cache", [])
             if mis_pubs:
@@ -3185,16 +3053,14 @@ elif tab_activa == 6:
                                     st.success(f"🎉 ¡Precio actualizado con éxito en Mercado Libre para el ítem {selected_id} a ${nuevo_precio_input:,.2f}!")
                                 else:
                                     err_json = res_put.json() if res_put.content else {}
-                                    registrar_estado_http_meli(f"https://api.mercadolibre.com/items/{selected_id}", res_put.status_code, str(err_json))
                                     st.error(f"Error al actualizar precio en MeLi: {err_json.get('message', res_put.text)}")
                             except Exception as e:
-                                registrar_estado_http_meli(f"https://api.mercadolibre.com/items/{selected_id}", 0, str(e))
                                 st.error(f"Error de red: {e}")
             else:
                 st.info("ℹ️ No se detectaron publicaciones activas en esta cuenta o el token no tiene permisos de lectura de ítems.")
 
 # ------------------------------------------------------------------------------
-# SECCIÓN 7: COTIZADOR & COMPLETADOR MASIVO DE MATRIZ (.XLSX) — FIX v196.1
+# SECCIÓN 7: COTIZADOR & COMPLETADOR MASIVO DE MATRIZ (.XLSX) — FIX v196.2
 # ------------------------------------------------------------------------------
 elif tab_activa == 7:
     st.header("📥 Cotizador & Completador Masivo de Matriz (.xlsx)")
@@ -3324,7 +3190,7 @@ elif tab_activa == 7:
 
                 if ean_limpio or desc:
                     ofertas, estado_api = consultar_ofertas_ean_para_matriz(ean_limpio, desc, headers_c)
-                    if estado_api in ("HTTP_403", "HTTP_401", "BLOQUEO_403"):
+                    if estado_api == "BLOQUEO_403":
                         resumen_c["bloqueo_403"] += 1
 
                     if ofertas:
@@ -3345,6 +3211,7 @@ elif tab_activa == 7:
                         estado_fila = estado_api
                         resumen_c["api_ok"] += 1
 
+                # Respaldo si la API no devolvió ofertas
                 if pd.isna(pvg_ganador) and usar_fallback_pvp:
                     clave_gold = ean_limpio or art_val or desc
                     found_g, costo_g, _, _ = buscar_costo_y_titulo_en_lista_gold(clave_gold)
@@ -3361,11 +3228,12 @@ elif tab_activa == 7:
                         resumen_c["respaldo_ok"] += 1
                     else:
                         resumen_c["sin_datos"] += 1
-                        estado_fila = estado_api if estado_api in ("HTTP_403", "HTTP_401", "BLOQUEO_403") else "SIN_OFERTAS_MELI"
+                        estado_fila = estado_api if estado_api == "BLOQUEO_403" else "SIN_OFERTAS_MELI"
                 elif pd.isna(pvg_ganador):
                     resumen_c["sin_datos"] += 1
-                    estado_fila = estado_api if estado_api in ("HTTP_403", "HTTP_401", "BLOQUEO_403") else "SIN_OFERTAS_MELI"
+                    estado_fila = estado_api if estado_api == "BLOQUEO_403" else "SIN_OFERTAS_MELI"
 
+                # Subcategoría si está vacía o "None"
                 subcat_prev = row.get("subcategoria", None)
                 subcat_vacia = pd.isna(subcat_prev) or str(subcat_prev).strip() in ("", "None", "nan")
                 if completar_subcat_api and subcat_vacia:
@@ -3423,7 +3291,7 @@ elif tab_activa == 7:
                     f"API MeLi OK: **{res_c['api_ok']}** | "
                     f"Respaldo Lista Gold: **{res_c['respaldo_ok']}** | "
                     f"Sin ofertas/datos: **{res_c['sin_datos']}** | "
-                    f"Respuestas 401/403: **{res_c['bloqueo_403']}**"
+                    f"Bloqueos 403 en Search: **{res_c['bloqueo_403']}**"
                 )
 
             st.subheader("📋 Resultados de la Matriz Completada")
@@ -3552,7 +3420,7 @@ elif tab_activa == 8:
 # ------------------------------------------------------------------------------
 elif tab_activa == 9:
     st.header("🧪 Diagnóstico Crudo de Endpoints API Mercado Libre")
-    st.caption("Verifica en vivo el estado HTTP, /items/bulk vs /items y la respuesta cruda JSON de cada endpoint con tu token actual.")
+    st.caption("Verifica en vivo el estado HTTP y la respuesta cruda JSON de cada endpoint con tu token actual.")
 
     c_d1, c_d2 = st.columns([3, 1])
     with c_d1:
@@ -3588,9 +3456,8 @@ elif tab_activa == 9:
                 f"https://api.mercadolibre.com/sites/MLA/search?q={requests.utils.quote(parsed_d['raw'])}&limit=5",
             )
         )
-        item_test_id = parsed_d["item_id"] or "MLA1456789012"
-        pruebas.append((f"Multiget Bulk (/items/bulk?ids={item_test_id})", f"https://api.mercadolibre.com/items/bulk?ids={item_test_id}"))
-        pruebas.append((f"Ítem directo (/items/{item_test_id})", f"https://api.mercadolibre.com/items/{item_test_id}"))
+        if parsed_d["item_id"]:
+            pruebas.append((f"Ítem directo (/items/{parsed_d['item_id']})", f"https://api.mercadolibre.com/items/{parsed_d['item_id']}"))
 
         resumen_diag: List[Dict[str, Any]] = []
         respuestas_crudas: List[Tuple[str, str, int, str]] = []
@@ -3611,16 +3478,12 @@ elif tab_activa == 9:
                                 cant_res = str(len(j.get("results") or []))
                                 if not catalog_detectado and "/products/search" in url_p and j.get("results"):
                                     catalog_detectado = j["results"][0].get("id", "")
-                            elif isinstance(j, list):
-                                cant_res = str(len(j))
                         except Exception:
                             pass
-                    diag_estado = "OK (200)" if r_p.status_code == 200 else interpretar_codigo_http_meli(r_p.status_code, bool(tok_diag))
                     resumen_diag.append(
                         {
                             "Prueba": nombre_p,
                             "HTTP": r_p.status_code,
-                            "Diagnóstico": diag_estado,
                             "Tiempo (ms)": ms,
                             "Resultados": cant_res,
                             "URL": url_p,
@@ -3632,7 +3495,6 @@ elif tab_activa == 9:
                         {
                             "Prueba": nombre_p,
                             "HTTP": 0,
-                            "Diagnóstico": interpretar_codigo_http_meli(0, bool(tok_diag)),
                             "Tiempo (ms)": ms,
                             "Resultados": "Error red",
                             "URL": url_p,
@@ -3648,12 +3510,10 @@ elif tab_activa == 9:
                     r_sub = http_get_con_reintentos(sub_url, headers=hdrs_diag, timeout=8, max_reintentos=1)
                     ms = int((time.time() - t0) * 1000)
                     if r_sub is not None:
-                        diag_sub = "OK (200)" if r_sub.status_code == 200 else interpretar_codigo_http_meli(r_sub.status_code, bool(tok_diag))
                         resumen_diag.append(
                             {
                                 "Prueba": sub_nombre,
                                 "HTTP": r_sub.status_code,
-                                "Diagnóstico": diag_sub,
                                 "Tiempo (ms)": ms,
                                 "Resultados": "-",
                                 "URL": sub_url,
