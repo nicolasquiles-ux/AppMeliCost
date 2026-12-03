@@ -1,3 +1,6 @@
+import difflib
+import functools
+import inspect
 import io
 import os
 import re
@@ -11,7 +14,7 @@ import requests
 import streamlit as st
 from PIL import Image, ImageOps
 
-APP_VERSION = "v196.2"
+APP_VERSION = "v197.0"
 
 st.set_page_config(
     page_title=f"NQ Sales Intelligence Matrix Pro ({APP_VERSION})",
@@ -19,6 +22,47 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+
+# ------------------------------------------------------------------------------
+# HELPERS DE COMPATIBILIDAD CON VERSIONES DE STREAMLIT
+# ------------------------------------------------------------------------------
+def _stretch(fn: Any) -> Dict[str, Any]:
+    """Devuelve el kwarg correcto para ancho completo según la versión instalada de Streamlit."""
+    try:
+        partes = [int(x) for x in re.findall(r"\d+", st.__version__)[:2]]
+        version_nueva = (partes[0], partes[1]) >= (1, 50)
+    except Exception:
+        version_nueva = False
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if version_nueva and "width" in params:
+        return {"width": "stretch"}
+    if "use_container_width" in params:
+        return {"use_container_width": True}
+    return {}
+
+
+S_BTN = _stretch(st.button)
+S_DF = _stretch(st.dataframe)
+S_IMG = _stretch(st.image)
+S_LINK = _stretch(st.link_button)
+S_DL = _stretch(st.download_button)
+
+# Formatos válidos de columna (sin separador de miles: "%,.2f" no es válido en Streamlit)
+FMT_ARS2 = "$%.2f"
+FMT_ARS0 = "$%.0f"
+
+
+def fm(valor: Any, dec: int = 2) -> str:
+    """Formatea dinero escapando el '$' (&#36;) para que Streamlit no lo interprete como LaTeX."""
+    try:
+        return "&#36;" + f"{float(valor):,.{dec}f}"
+    except Exception:
+        return "&#36;0"
+
 
 # ------------------------------------------------------------------------------
 # ESTÉTICA EJECUTIVA SLATE & ESMERALDA - ALTO CONTRASTE Y DENSIDAD DE DATOS
@@ -43,240 +87,139 @@ st.markdown(
     position: relative;
     overflow: hidden;
 }
-.exec-hero-left {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    z-index: 1;
-}
+.exec-hero-left { display: flex; align-items: center; gap: 14px; z-index: 1; }
 .exec-logo-badge {
     background: linear-gradient(135deg, #10b981 0%, #059669 100%);
-    color: #ffffff;
-    width: 42px;
-    height: 42px;
-    border-radius: 10px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 900;
-    font-size: 17px;
-    letter-spacing: -0.5px;
-    box-shadow: 0 3px 10px rgba(16, 185, 129, 0.35);
-    flex-shrink: 0;
+    color: #ffffff; width: 42px; height: 42px; border-radius: 10px;
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 900; font-size: 17px; letter-spacing: -0.5px;
+    box-shadow: 0 3px 10px rgba(16, 185, 129, 0.35); flex-shrink: 0;
 }
 .exec-hero-title {
-    font-size: 19px;
-    font-weight: 800;
-    color: #f8fafc;
-    margin: 0;
-    letter-spacing: -0.4px;
-    line-height: 1.1;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
+    font-size: 19px; font-weight: 800; color: #f8fafc; margin: 0;
+    letter-spacing: -0.4px; line-height: 1.1;
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
 }
-.exec-hero-title span {
-    color: #34d399;
-}
+.exec-hero-title span { color: #34d399; }
 .exec-version-tag {
-    background: rgba(16, 185, 129, 0.18);
-    color: #6ee7b7;
+    background: rgba(16, 185, 129, 0.18); color: #6ee7b7;
     border: 1px solid rgba(52, 211, 153, 0.45);
-    font-size: 11px;
-    font-weight: 800;
-    padding: 2px 8px;
-    border-radius: 999px;
-    letter-spacing: 0.2px;
+    font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 999px;
 }
-.exec-hero-subtitle {
-    font-size: 11px;
-    color: #94a3b8;
-    margin-top: 3px;
-    font-weight: 400;
-}
-.exec-status-group {
-    display: flex;
-    gap: 10px;
-    align-items: center;
-    flex-wrap: wrap;
-    z-index: 1;
-}
+.exec-hero-subtitle { font-size: 11px; color: #94a3b8; margin-top: 3px; font-weight: 400; }
+.exec-status-group { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; z-index: 1; }
 .exec-status-pill {
-    background: rgba(255, 255, 255, 0.06);
-    backdrop-filter: blur(6px);
+    background: rgba(255, 255, 255, 0.06); backdrop-filter: blur(6px);
     border: 1px solid rgba(255, 255, 255, 0.12);
-    padding: 6px 12px;
-    border-radius: 10px;
-    min-width: 118px;
+    padding: 6px 12px; border-radius: 10px; min-width: 118px;
 }
-.exec-pill-lbl {
-    font-size: 9px;
-    font-weight: 700;
-    color: #6ee7b7;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-    margin-bottom: 1px;
-}
-.exec-pill-val {
-    font-size: 13px;
-    font-weight: 800;
-    color: #ffffff;
-    display: flex;
-    align-items: center;
-    gap: 5px;
-}
+.exec-pill-lbl { font-size: 9px; font-weight: 700; color: #6ee7b7; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 1px; }
+.exec-pill-val { font-size: 13px; font-weight: 800; color: #ffffff; display: flex; align-items: center; gap: 5px; }
 
 h1 { font-size: 20px !important; font-weight: 800 !important; color: #0f172a !important; padding-top: 0px !important; margin-bottom: 2px !important; }
 h2 { font-size: 17px !important; font-weight: 750 !important; color: #1e293b !important; padding-top: 0px !important; margin-bottom: 2px !important; }
 h3 { font-size: 14px !important; font-weight: 700 !important; color: #334155 !important; padding-top: 0px !important; margin-bottom: 2px !important; }
-
 .stCaptionContainer { font-size: 12px !important; color: #64748b !important; margin-bottom: 6px !important; }
 
 button[kind="primary"],
 button[data-testid="stBaseButton-primary"],
 a[kind="primary"],
 a[data-testid="stBaseLinkButton-primary"] {
-    background-color: #059669 !important;
-    border: 1px solid #047857 !important;
-    color: #ffffff !important;
-    font-weight: 700 !important;
-    border-radius: 10px !important;
-    box-shadow: 0 2px 6px rgba(5, 150, 105, 0.25) !important;
-    transition: all 0.2s ease !important;
+    background-color: #059669 !important; border: 1px solid #047857 !important;
+    color: #ffffff !important; font-weight: 700 !important; border-radius: 10px !important;
+    box-shadow: 0 2px 6px rgba(5, 150, 105, 0.25) !important; transition: all 0.2s ease !important;
 }
-button[kind="primary"] p,
-button[data-testid="stBaseButton-primary"] p,
-button[kind="primary"] span,
-button[data-testid="stBaseButton-primary"] span,
-a[kind="primary"] p,
-a[data-testid="stBaseLinkButton-primary"] p {
-    color: #ffffff !important;
-    font-weight: 700 !important;
+button[kind="primary"] p, button[data-testid="stBaseButton-primary"] p,
+button[kind="primary"] span, button[data-testid="stBaseButton-primary"] span,
+a[kind="primary"] p, a[data-testid="stBaseLinkButton-primary"] p {
+    color: #ffffff !important; font-weight: 700 !important;
 }
-button[kind="primary"]:hover,
-button[data-testid="stBaseButton-primary"]:hover,
-a[kind="primary"]:hover,
-a[data-testid="stBaseLinkButton-primary"]:hover {
-    background-color: #047857 !important;
-    border-color: #065f46 !important;
-    color: #ffffff !important;
-    transform: translateY(-1px);
+button[kind="primary"]:hover, button[data-testid="stBaseButton-primary"]:hover,
+a[kind="primary"]:hover, a[data-testid="stBaseLinkButton-primary"]:hover {
+    background-color: #047857 !important; border-color: #065f46 !important;
+    color: #ffffff !important; transform: translateY(-1px);
 }
 
-div[data-testid="stHorizontalBlock"] .nav-btn-wrap button {
-    border-radius: 10px !important;
-    padding: 9px 8px !important;
-    font-weight: 700 !important;
-    font-size: 12px !important;
-    transition: all 0.2s ease !important;
-    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04) !important;
-}
-div[data-testid="stHorizontalBlock"] .nav-btn-active button {
-    background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%) !important;
-    color: #ffffff !important;
-    border: 1px solid #0f172a !important;
-    border-bottom: 3px solid #10b981 !important;
-    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.22) !important;
-}
-div[data-testid="stHorizontalBlock"] .nav-btn-active button p {
-    color: #ffffff !important;
-}
-div[data-testid="stHorizontalBlock"] .nav-btn-inactive button {
-    background: #ffffff !important;
-    color: #334155 !important;
+/* Navegación: Streamlit agrega la clase st-key-<key> al contenedor de cada botón */
+[class*="st-key-nav_btn_"] button {
+    border-radius: 10px !important; padding: 9px 8px !important;
+    font-weight: 700 !important; font-size: 12px !important;
+    background: #ffffff !important; color: #334155 !important;
     border: 1px solid #cbd5e1 !important;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04) !important;
+    transition: all 0.2s ease !important;
 }
-div[data-testid="stHorizontalBlock"] .nav-btn-inactive button p {
-    color: #334155 !important;
-}
-div[data-testid="stHorizontalBlock"] .nav-btn-inactive button:hover {
-    background: #ecfdf5 !important;
-    border-color: #10b981 !important;
-    color: #065f46 !important;
-    transform: translateY(-1px);
-}
-div[data-testid="stHorizontalBlock"] .nav-btn-inactive button:hover p {
-    color: #065f46 !important;
+[class*="st-key-nav_btn_"] button p { color: #334155 !important; }
+[class*="st-key-nav_btn_"] button:hover {
+    background: #ecfdf5 !important; border-color: #10b981 !important;
 }
 
-.kpi-card {
-    background: #ffffff;
-    padding: 12px 16px;
-    border-radius: 10px;
-    border: 1px solid #e2e8f0;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.02);
-}
+.kpi-card { background: #ffffff; padding: 12px 16px; border-radius: 10px; border: 1px solid #e2e8f0; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.02); }
 .kpi-label { font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.4px; }
 .kpi-value { font-size: 20px; font-weight: 800; color: #0f172a; margin: 2px 0; }
 
-.card-viable {
-    background: #ecfdf5;
-    color: #064e3b;
-    padding: 12px 16px;
-    border-radius: 10px;
-    border: 1px solid #a7f3d0;
-    font-size: 13px;
-    font-weight: 700;
-}
-.card-noviable {
-    background: #fef2f2;
-    color: #991b1b;
-    padding: 12px 16px;
-    border-radius: 10px;
-    border: 1px solid #fecaca;
-    font-size: 13px;
-    font-weight: 700;
-}
-.warning-stock {
-    background: linear-gradient(135deg, #fff7ed 0%, #ffedd5 100%);
-    color: #9a3412;
-    padding: 12px 16px;
-    border-radius: 10px;
-    border-left: 5px solid #ea580c;
-    font-size: 13px;
-}
-.ai-bubble {
-    background: #ecfdf5;
-    color: #064e3b;
-    padding: 14px;
-    border-radius: 10px;
-    border-left: 5px solid #10b981;
-    border: 1px solid #a7f3d0;
-    font-size: 13px;
-}
-.badge-missing {
-    background-color: #fef2f2;
-    color: #991b1b;
-    padding: 8px 12px;
-    border-radius: 8px;
-    font-weight: 700;
-    border: 1px solid #fca5a5;
-    font-size: 12px;
-}
-.mla-focus-box {
-    background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%);
-    border: 1px solid #cbd5e1;
-    border-left: 5px solid #0284c7;
-    padding: 14px 18px;
-    border-radius: 10px;
-    margin-bottom: 12px;
-}
+.card-viable { background: #ecfdf5; color: #064e3b; padding: 12px 16px; border-radius: 10px; border: 1px solid #a7f3d0; font-size: 13px; font-weight: 700; }
+.card-noviable { background: #fef2f2; color: #991b1b; padding: 12px 16px; border-radius: 10px; border: 1px solid #fecaca; font-size: 13px; font-weight: 700; }
+.warning-stock { background: linear-gradient(135deg, #fff7ed 0%, #ffedd5 100%); color: #9a3412; padding: 12px 16px; border-radius: 10px; border-left: 5px solid #ea580c; font-size: 13px; }
+.ai-bubble { background: #ecfdf5; color: #064e3b; padding: 14px; border-radius: 10px; border-left: 5px solid #10b981; border: 1px solid #a7f3d0; font-size: 13px; }
+.badge-missing { background-color: #fef2f2; color: #991b1b; padding: 8px 12px; border-radius: 8px; font-weight: 700; border: 1px solid #fca5a5; font-size: 12px; }
+.mla-focus-box { background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%); border: 1px solid #cbd5e1; border-left: 5px solid #0284c7; padding: 14px 18px; border-radius: 10px; margin-bottom: 12px; }
 </style>
 """,
     unsafe_allow_html=True,
 )
 
+
 # ------------------------------------------------------------------------------
-# CONFIGURACIÓN OAUTH & ESTADO DE SESIÓN
+# SECRETOS, ACCESO Y CONFIGURACIÓN OAUTH
 # ------------------------------------------------------------------------------
-CLIENT_ID = st.secrets.get("MELI_CLIENT_ID", "7265495583900621")
-CLIENT_SECRET = st.secrets.get("MELI_CLIENT_SECRET", "")
-REDIRECT_URI = st.secrets.get("REDIRECT_URI", "https://melicost.streamlit.app").strip().rstrip("/")
+def _secret(nombre: str, default: str = "") -> str:
+    try:
+        return str(st.secrets.get(nombre, default))
+    except Exception:
+        return default
+
+
+CLIENT_ID = _secret("MELI_CLIENT_ID", "7265495583900621")
+CLIENT_SECRET = _secret("MELI_CLIENT_SECRET", "")
+REDIRECT_URI = _secret("REDIRECT_URI", "https://melicost.streamlit.app").strip().rstrip("/")
+APP_PASSWORD = _secret("APP_PASSWORD", "")
+
+# Puerta de acceso opcional: definí APP_PASSWORD en los secrets para proteger la app.
+if APP_PASSWORD and not st.session_state.get("auth_ok"):
+    st.title("🔒 Acceso restringido")
+    pw_in = st.text_input("Contraseña de acceso", type="password", key="pw_gate")
+    if pw_in and pw_in == APP_PASSWORD:
+        st.session_state["auth_ok"] = True
+        st.rerun()
+    elif pw_in:
+        st.error("Contraseña incorrecta.")
+    st.stop()
 
 ALICUOTA_IVA = 0.21
 ALICUOTA_IIBB = 0.035
-TOTAL_IMPUESTOS = ALICUOTA_IVA + ALICUOTA_IIBB
+
+DEFAULTS_STATE: Dict[str, Any] = {
+    "access_token": "",
+    "refresh_token": "",
+    "user_info": {},
+    "lista_gold_df": None,
+    "matriz_custom_df": None,
+    "q_costos": "",
+    "search_query_mon": "",
+    "q_builder": "",
+    "q_mercado_mla": "",
+    "active_tab": 0,
+    "tarifas_consultadas": False,
+    "pvp_incluye_iva": True,
+    "login_error": "",
+    "code_usado": "",
+    "gold_sig": None,
+    "matriz_sig": None,
+}
+for _k, _v in DEFAULTS_STATE.items():
+    if _k not in st.session_state:
+        st.session_state[_k] = _v
 
 if "tasas_cuotas" not in st.session_state:
     st.session_state["tasas_cuotas"] = {
@@ -287,34 +230,60 @@ if "tasas_cuotas" not in st.session_state:
         "12 Cuotas Sin Interés": {"comision_base": 0.145, "tasa_finan": 0.208},
     }
 
-if "access_token" not in st.session_state:
-    st.session_state["access_token"] = ""
-if "refresh_token" not in st.session_state:
-    st.session_state["refresh_token"] = ""
-if "user_info" not in st.session_state:
-    st.session_state["user_info"] = {}
-if "lista_gold_df" not in st.session_state:
-    st.session_state["lista_gold_df"] = None
-if "matriz_custom_df" not in st.session_state:
-    st.session_state["matriz_custom_df"] = None
-if "q_costos" not in st.session_state:
-    st.session_state["q_costos"] = "7798009181204"
-if "search_query_mon" not in st.session_state:
-    st.session_state["search_query_mon"] = "7798009181204"
-if "q_builder" not in st.session_state:
-    st.session_state["q_builder"] = "MLA65326966"
-if "q_mercado_mla" not in st.session_state:
-    st.session_state["q_mercado_mla"] = "MLA1456789012"
-if "active_tab" not in st.session_state:
-    st.session_state["active_tab"] = 0
-if "tarifas_actualizadas_api" not in st.session_state:
-    st.session_state["tarifas_actualizadas_api"] = False
+
+def tasa_iva_sobre_pvp() -> float:
+    """Si el PVP ya incluye IVA, el débito fiscal es PVP*21/121 (~17,4%); si no, 21%."""
+    if st.session_state.get("pvp_incluye_iva", True):
+        return ALICUOTA_IVA / (1.0 + ALICUOTA_IVA)
+    return ALICUOTA_IVA
 
 
+# ------------------------------------------------------------------------------
+# CACHÉ QUE NO GUARDA RESULTADOS VACÍOS (evita "congelar" un 401/403 durante 15 minutos)
+# ------------------------------------------------------------------------------
+@st.cache_resource
+def _cache_store() -> Dict[Any, Tuple[float, Any]]:
+    return {}
+
+
+def ttl_cache(ttl: int, is_ok: Any = None) -> Any:
+    def deco(fn: Any) -> Any:
+        @functools.wraps(fn)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            store = _cache_store()
+            if len(store) > 3000:
+                store.clear()
+            key = (fn.__name__, args, tuple(sorted(kwargs.items())))
+            ahora = time.time()
+            hit = store.get(key)
+            if hit and ahora - hit[0] < ttl:
+                return hit[1]
+            res = fn(*args, **kwargs)
+            try:
+                ok = bool(is_ok(res)) if is_ok else bool(res)
+            except Exception:
+                ok = False
+            if ok:
+                store[key] = (ahora, res)
+            return res
+
+        return wrapper
+
+    return deco
+
+
+def limpiar_todas_las_cachés() -> None:
+    st.cache_data.clear()
+    _cache_store().clear()
+
+
+# ------------------------------------------------------------------------------
+# HTTP + OAUTH (con refresco automático ante 401)
+# ------------------------------------------------------------------------------
 def get_meli_headers(token: str = "") -> Dict[str, str]:
     headers = {
         "Accept": "application/json",
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "User-Agent": f"NQ-MeLi-Intelligence/{APP_VERSION}",
     }
     if token and token.strip():
         headers["Authorization"] = f"Bearer {token.strip()}"
@@ -322,21 +291,20 @@ def get_meli_headers(token: str = "") -> Dict[str, str]:
 
 
 def get_web_headers() -> Dict[str, str]:
+    """Solo para bajar miniaturas desde el CDN de imágenes (mlstatic)."""
     return {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "es-AR,es;q=0.9",
+        "User-Agent": f"NQ-MeLi-Intelligence/{APP_VERSION}",
+        "Accept": "image/*,*/*;q=0.8",
     }
 
 
-def http_get_con_reintentos(
+def _http_get_loop(
     url: str,
-    headers: Optional[Dict[str, str]] = None,
-    params: Optional[Dict[str, Any]] = None,
-    timeout: int = 8,
-    max_reintentos: int = 2,
+    hdrs: Dict[str, str],
+    params: Optional[Dict[str, Any]],
+    timeout: int,
+    max_reintentos: int,
 ) -> Optional[requests.Response]:
-    hdrs = headers or get_meli_headers()
     last_resp: Optional[requests.Response] = None
     for intento in range(max_reintentos + 1):
         try:
@@ -355,8 +323,35 @@ def http_get_con_reintentos(
     return last_resp
 
 
+def http_get_con_reintentos(
+    url: str,
+    headers: Optional[Dict[str, str]] = None,
+    params: Optional[Dict[str, Any]] = None,
+    timeout: int = 8,
+    max_reintentos: int = 2,
+) -> Optional[requests.Response]:
+    hdrs = dict(headers or get_meli_headers())
+    resp = _http_get_loop(url, hdrs, params, timeout, max_reintentos)
+    # Token vencido: renovar una vez con el refresh_token y reintentar
+    if (
+        resp is not None
+        and resp.status_code == 401
+        and hdrs.get("Authorization")
+        and st.session_state.get("refresh_token")
+        and CLIENT_SECRET
+    ):
+        ok, _ = refrescar_access_token_meli(st.session_state["refresh_token"])
+        if ok:
+            hdrs["Authorization"] = f"Bearer {st.session_state['access_token']}"
+            resp = _http_get_loop(url, hdrs, params, timeout, max_reintentos)
+    return resp
+
+
 def obtener_url_login_meli() -> str:
-    return f"https://auth.mercadolibre.com.ar/authorization?response_type=code&client_id={CLIENT_ID}&redirect_uri={REDIRECT_URI}"
+    return (
+        "https://auth.mercadolibre.com.ar/authorization?response_type=code"
+        f"&client_id={CLIENT_ID}&redirect_uri={REDIRECT_URI}"
+    )
 
 
 def intercambiar_code_por_token(code: str) -> Tuple[bool, Any]:
@@ -397,6 +392,7 @@ def refrescar_access_token_meli(refresh_tok: str) -> Tuple[bool, str]:
             st.session_state["access_token"] = data.get("access_token", "")
             if data.get("refresh_token"):
                 st.session_state["refresh_token"] = data["refresh_token"]
+            st.session_state.pop("token_check", None)
             return True, "OK"
         err_data = res.json() if res.content else {}
         return False, err_data.get("message", f"HTTP {res.status_code}")
@@ -413,34 +409,93 @@ def obtener_perfil_meli(token: str) -> Dict[str, Any]:
     return {}
 
 
-def sincronizar_tarifas_financiacion_meli(token: str = "") -> None:
-    res = http_get_con_reintentos("https://api.mercadolibre.com/sites/MLA/listing_types", headers=get_meli_headers(token), timeout=6)
+def validar_estado_token(forzar: bool = False) -> str:
+    """Devuelve 'sin_token', 'ok', 'vencido' o 'error'. Revalida cada 10 minutos."""
+    tok = st.session_state.get("access_token", "")
+    if not tok:
+        return "sin_token"
+    last = st.session_state.get("token_check")
+    if not forzar and last and last.get("tok") == tok and time.time() - last.get("ts", 0) < 600:
+        return last["estado"]
+    res = http_get_con_reintentos(
+        "https://api.mercadolibre.com/users/me", headers=get_meli_headers(tok), timeout=6, max_reintentos=0
+    )
     if res is not None and res.status_code == 200:
-        st.session_state["tarifas_actualizadas_api"] = True
+        estado = "ok"
+        st.session_state["user_info"] = res.json()
+    elif res is not None and res.status_code in (401, 403):
+        estado = "vencido"
+    else:
+        estado = "error"
+    st.session_state["token_check"] = {"tok": st.session_state["access_token"], "ts": time.time(), "estado": estado}
+    return estado
 
 
+def sincronizar_tarifas_financiacion_meli(token: str = "") -> None:
+    """Consulta una sola vez el estado de la API de tarifas. No modifica las tasas de referencia."""
+    st.session_state["tarifas_consultadas"] = True
+    http_get_con_reintentos("https://api.mercadolibre.com/sites/MLA/listing_types", headers=get_meli_headers(token), timeout=6, max_reintentos=0)
+
+
+def obtener_comisiones_listing_prices(precio: float, category_id: str, token: str = "") -> List[Dict[str, Any]]:
+    """Comisión real de MeLi para un precio y categoría (/sites/MLA/listing_prices)."""
+    if not category_id:
+        return []
+    res = http_get_con_reintentos(
+        "https://api.mercadolibre.com/sites/MLA/listing_prices",
+        headers=get_meli_headers(token),
+        params={"price": float(precio), "category_id": category_id},
+        timeout=8,
+    )
+    if res is None or res.status_code != 200:
+        return []
+    data = res.json()
+    items = data if isinstance(data, list) else [data]
+    filas: List[Dict[str, Any]] = []
+    for d in items:
+        if not isinstance(d, dict):
+            continue
+        det = d.get("sale_fee_details") or {}
+        filas.append(
+            {
+                "Tipo": d.get("listing_type_name") or d.get("listing_type_id"),
+                "ID": d.get("listing_type_id"),
+                "Comisión ($)": float(d.get("sale_fee_amount") or 0.0),
+                "Comisión (%)": float(det.get("percentage_fee") or 0.0),
+                "Cargo fijo ($)": float(det.get("fixed_fee") or 0.0),
+                "Financiación (%)": float(det.get("financing_add_on_fee") or 0.0),
+            }
+        )
+    return filas
+
+
+# Login OAuth: el 'code' se usa una sola vez y los errores se muestran en la barra lateral
 query_params = st.query_params
 code_auth = query_params.get("code", None)
 
-if code_auth and not st.session_state["access_token"]:
-    with st.spinner("Autenticando con Mercado Libre y actualizando tarifas..."):
+if code_auth and code_auth != st.session_state["code_usado"] and not st.session_state["access_token"]:
+    st.session_state["code_usado"] = code_auth
+    with st.spinner("Autenticando con Mercado Libre..."):
         exito, token_resp = intercambiar_code_por_token(code_auth)
         if exito:
             st.session_state["access_token"] = token_resp.get("access_token", "")
             st.session_state["refresh_token"] = token_resp.get("refresh_token", "")
             st.session_state["user_info"] = obtener_perfil_meli(st.session_state["access_token"])
+            st.session_state["login_error"] = ""
             sincronizar_tarifas_financiacion_meli(st.session_state["access_token"])
-            st.query_params.clear()
-            st.rerun()
+        else:
+            st.session_state["login_error"] = f"No se pudo completar el login con Mercado Libre: {token_resp}"
+        st.query_params.clear()
+        st.rerun()
 
-if st.session_state["access_token"] and not st.session_state["tarifas_actualizadas_api"]:
+if st.session_state["access_token"] and not st.session_state["tarifas_consultadas"]:
     sincronizar_tarifas_financiacion_meli(st.session_state["access_token"])
 
 
 # ------------------------------------------------------------------------------
 # FUNCIONES DE CATEGORÍAS, COSTOS, MATRIZ LOGÍSTICA Y PARSERS MELI
 # ------------------------------------------------------------------------------
-@st.cache_data(ttl=3600)
+@ttl_cache(3600, is_ok=lambda r: isinstance(r, str) and bool(r) and not r.startswith("MLA"))
 def obtener_nombre_categoria_meli(category_id: str) -> str:
     if not category_id or not str(category_id).startswith("MLA"):
         return category_id
@@ -455,13 +510,13 @@ def obtener_nombre_categoria_meli(category_id: str) -> str:
     return category_id
 
 
-@st.cache_data(ttl=1800)
+@ttl_cache(1800)
 def predecir_categorias_meli(titulo_producto: str) -> List[Tuple[str, str]]:
     if not titulo_producto or len(titulo_producto.strip()) < 3:
         return []
     sugerencias: List[Tuple[str, str]] = []
     url_pred = f"https://api.mercadolibre.com/sites/MLA/domain_discovery/search?limit=5&q={requests.utils.quote(titulo_producto.strip())}"
-    res = http_get_con_reintentos(url_pred, headers=get_meli_headers(), timeout=6)
+    res = http_get_con_reintentos(url_pred, headers=get_meli_headers(st.session_state.get("access_token", "")), timeout=6)
     if res is not None and res.status_code == 200:
         for entry in res.json():
             cat_id = entry.get("category_id")
@@ -471,7 +526,7 @@ def predecir_categorias_meli(titulo_producto: str) -> List[Tuple[str, str]]:
     return sugerencias
 
 
-def procesar_archivo_lista_gold(file) -> Optional[pd.DataFrame]:
+def procesar_archivo_lista_gold(file: Any) -> Optional[pd.DataFrame]:
     try:
         df = pd.read_csv(file) if file.name.endswith(".csv") else pd.read_excel(file)
         if not any("ean" in str(c).lower() for c in df.columns):
@@ -488,6 +543,7 @@ def procesar_archivo_lista_gold(file) -> Optional[pd.DataFrame]:
 
 
 def calcular_costo_envio_por_peso_facturable(peso_facturable: float, pvp: float = 208000.0) -> float:
+    """Tabla de referencia de costos de envío ME2. Validala periódicamente contra tus tarifas reales."""
     peso = float(peso_facturable) if pd.notna(peso_facturable) and peso_facturable > 0 else 10.0
     pvp_val = float(pvp) if pd.notna(pvp) and pvp > 0 else 208000.0
 
@@ -602,32 +658,49 @@ def calcular_flete_desde_embalaje(
     return costo_env, peso_facturable, peso_vol_kg, True
 
 
+def _col_num(df: pd.DataFrame, nombre: str) -> pd.Series:
+    if nombre in df.columns:
+        return pd.to_numeric(df[nombre], errors="coerce").fillna(0)
+    return pd.Series(0.0, index=df.index)
+
+
 def procesar_matriz_articulos_df(df: pd.DataFrame, pvp_referencia: float = 208000.0) -> pd.DataFrame:
     try:
         df = df.copy()
-        df["Ancho_cm"] = pd.to_numeric(df.get("Ancho caja (mm)", 0), errors="coerce").fillna(0) / 10
-        df["Alto_cm"] = pd.to_numeric(df.get("Alto caja (mm)", 0), errors="coerce").fillna(0) / 10
-        df["Prof_cm"] = pd.to_numeric(df.get("Prof caja (mm)", 0), errors="coerce").fillna(0) / 10
+        df["Ancho_cm"] = _col_num(df, "Ancho caja (mm)") / 10
+        df["Alto_cm"] = _col_num(df, "Alto caja (mm)") / 10
+        df["Prof_cm"] = _col_num(df, "Prof caja (mm)") / 10
         df["Volumen_cm3"] = df["Ancho_cm"] * df["Alto_cm"] * df["Prof_cm"]
         df["Peso_Volumetrico_Kg"] = (df["Volumen_cm3"] / 4000).round(2)
-        peso_emb = pd.to_numeric(df.get("Peso embalado (Kg)", 0), errors="coerce").fillna(0)
+        peso_emb = _col_num(df, "Peso embalado (Kg)")
         df["Peso_Facturable_Kg"] = np.maximum(peso_emb, df["Peso_Volumetrico_Kg"])
-        df["Costo_Logistico_Estimado"] = df["Peso_Facturable_Kg"].apply(
-            lambda x: calcular_costo_envio_por_peso_facturable(x, pvp_referencia)
-        )
+        # La tarifa se calcula una sola vez por peso distinto (mucho más rápido que apply fila por fila)
+        tabla = {p: calcular_costo_envio_por_peso_facturable(p, pvp_referencia) for p in df["Peso_Facturable_Kg"].unique()}
+        df["Costo_Logistico_Estimado"] = df["Peso_Facturable_Kg"].map(tabla)
         return df
     except Exception:
         return df
 
 
+@st.cache_data(show_spinner=False)
+def _procesar_matriz_cached(df: pd.DataFrame) -> pd.DataFrame:
+    return procesar_matriz_articulos_df(df, 208000.0)
+
+
+@st.cache_data(show_spinner=False)
+def _leer_excel_local(path: str, mtime: float) -> pd.DataFrame:
+    return pd.read_excel(path)
+
+
 def cargar_matriz_articulos_oficial(pvp_referencia: float = 208000.0) -> Optional[pd.DataFrame]:
+    """Carga la matriz (cacheada). El parámetro se mantiene por compatibilidad; las tarifas por PVP se calculan en buscar_datos_en_matriz."""
     if st.session_state["matriz_custom_df"] is not None:
-        return procesar_matriz_articulos_df(st.session_state["matriz_custom_df"], pvp_referencia)
+        return _procesar_matriz_cached(st.session_state["matriz_custom_df"])
     for file_path in ["Matriz Articulos Gemini - COTIZADOR PVP.xlsx", "Matriz Articulos Gemini.xlsx"]:
         if os.path.exists(file_path):
             try:
-                df = pd.read_excel(file_path)
-                return procesar_matriz_articulos_df(df, pvp_referencia)
+                df = _leer_excel_local(file_path, os.path.getmtime(file_path))
+                return _procesar_matriz_cached(df)
             except Exception:
                 pass
     return None
@@ -642,16 +715,13 @@ def buscar_datos_en_matriz(
 
     q_clean = re.sub(r"\D", "", str(clave_busqueda).strip())
     q_raw = str(clave_busqueda).strip().lower()
+    if not q_clean and len(q_raw) < 3:
+        return False, 39090.0, 10.0, 10.0, 39090.0, 1, ""
 
     for col in ["ean", "Articulo"]:
         if col in matriz_df.columns:
             series_clean = (
-                matriz_df[col]
-                .fillna("")
-                .astype(str)
-                .str.split(".")
-                .str[0]
-                .str.replace(r"\D", "", regex=True)
+                matriz_df[col].fillna("").astype(str).str.split(".").str[0].str.replace(r"\D", "", regex=True)
             )
             matches = matriz_df[series_clean == q_clean] if q_clean else pd.DataFrame()
             if matches.empty and q_raw:
@@ -684,12 +754,7 @@ def buscar_datos_en_matriz_completa(clave_busqueda: str) -> Tuple[str, str, str,
     for col in ["ean", "Articulo"]:
         if col in matriz_df.columns:
             series_clean = (
-                matriz_df[col]
-                .fillna("")
-                .astype(str)
-                .str.split(".")
-                .str[0]
-                .str.replace(r"\D", "", regex=True)
+                matriz_df[col].fillna("").astype(str).str.split(".").str[0].str.replace(r"\D", "", regex=True)
             )
             matches = matriz_df[series_clean == q_clean] if q_clean else pd.DataFrame()
             if matches.empty and q_raw:
@@ -747,7 +812,7 @@ def limpiar_precio_moneda(valor_raw: Any) -> float:
 
 
 def buscar_costo_y_titulo_en_lista_gold(clave_busqueda: str) -> Tuple[bool, float, str, str]:
-    if st.session_state["lista_gold_df"] is None:
+    if st.session_state["lista_gold_df"] is None or not str(clave_busqueda or "").strip():
         return False, 0.0, "", ""
 
     df = st.session_state["lista_gold_df"]
@@ -757,16 +822,9 @@ def buscar_costo_y_titulo_en_lista_gold(clave_busqueda: str) -> Tuple[bool, floa
     for col in df.columns:
         col_str = str(col).lower()
         if any(term in col_str for term in ["ean", "sku", "codigo", "código", "articulo", "artículo", "gtin"]):
-            series_clean = (
-                df[col]
-                .fillna("")
-                .astype(str)
-                .str.split(".")
-                .str[0]
-                .str.replace(r"\D", "", regex=True)
-            )
+            series_clean = df[col].fillna("").astype(str).str.split(".").str[0].str.replace(r"\D", "", regex=True)
             matches = df[series_clean == q_clean] if (q_clean and len(q_clean) >= 6) else pd.DataFrame()
-            if matches.empty and q_raw:
+            if matches.empty and len(q_raw) >= 3:
                 matches = df[df[col].astype(str).str.lower().str.contains(q_raw, na=False, regex=False)]
 
             if not matches.empty:
@@ -838,9 +896,12 @@ def extraer_ids_meli_avanzado(input_raw: str) -> Dict[str, str]:
 
 
 def extraer_id_catalogo_o_ean_input(input_raw: str) -> Tuple[str, str]:
+    """Distingue catálogo, ítem, EAN o texto. Un ítem ya no se trata como catálogo."""
     parsed = extraer_ids_meli_avanzado(input_raw)
     if parsed["tipo"] == "MELI_URL_OR_ID":
-        return "CATALOG_ID", parsed["catalog_id"] or parsed["item_id"]
+        if parsed["catalog_id"]:
+            return "CATALOG_ID", parsed["catalog_id"]
+        return "ITEM_ID", parsed["item_id"]
     if parsed["tipo"] == "EAN":
         return "EAN", parsed["ean"]
     return "TEXT", parsed["raw"]
@@ -862,7 +923,7 @@ def construir_url_canonica_meli(raw_id: str, permalink_api: str = "", catalog_id
     return ""
 
 
-@st.cache_data(ttl=3600)
+@ttl_cache(3600, is_ok=lambda r: isinstance(r, str) and not r.startswith("Vendedor #") and r != "Vendedor Mercado Libre")
 def resolver_vendedor_nickname_oficial(seller_id: Any, access_token: str = "") -> str:
     if not seller_id or str(seller_id) in ["N/A", "None", "", "0"]:
         return "Vendedor Mercado Libre"
@@ -879,7 +940,7 @@ def resolver_vendedor_nickname_oficial(seller_id: Any, access_token: str = "") -
 
 
 # ------------------------------------------------------------------------------
-# FUNCIONES PARA COMPLETADO DE MATRIZ (.XLSX) DESDE API DE MELI (v196.2)
+# FUNCIONES PARA COMPLETADO DE MATRIZ (.XLSX) DESDE API DE MELI
 # ------------------------------------------------------------------------------
 def normalizar_ean_matriz(valor: Any) -> str:
     if pd.isna(valor):
@@ -900,10 +961,7 @@ def calcular_peso_facturable_fila_matriz(row: pd.Series) -> float:
 
     peso_vol = 0.0
     if pd.notna(ancho_mm) and pd.notna(alto_mm) and pd.notna(prof_mm) and ancho_mm > 0 and alto_mm > 0 and prof_mm > 0:
-        ancho_cm = float(ancho_mm) / 10.0
-        alto_cm = float(alto_mm) / 10.0
-        prof_cm = float(prof_mm) / 10.0
-        peso_vol = round((ancho_cm * alto_cm * prof_cm) / 4000.0, 2)
+        peso_vol = round(((float(ancho_mm) / 10.0) * (float(alto_mm) / 10.0) * (float(prof_mm) / 10.0)) / 4000.0, 2)
 
     return max(peso_real, peso_vol)
 
@@ -931,8 +989,7 @@ def obtener_tasa_cuotas_session(cuotas: int) -> float:
         9: "9 Cuotas Sin Interés",
         12: "12 Cuotas Sin Interés",
     }
-    clave = clave_map.get(cuotas, "")
-    info = tasas.get(clave, {})
+    info = tasas.get(clave_map.get(cuotas, ""), {})
     return float(info.get("tasa_finan", 0.0))
 
 
@@ -952,7 +1009,35 @@ def calcular_pvp_en_cuotas(pvg_ganador: float, cuotas: int, ofertas: List[Dict[s
     return round(float(pvg_ganador) * (1.0 + tasa), 2)
 
 
-def consultar_ofertas_ean_para_matriz(ean_limpio: str, descripcion: str, headers: Dict[str, str]) -> Tuple[List[Dict[str, Any]], str]:
+def obtener_buybox_catalogo(catalog_id: str, headers: Dict[str, str]) -> Optional[Dict[str, Any]]:
+    """Devuelve el ganador real del catálogo (buy_box_winner) si existe."""
+    if not catalog_id:
+        return None
+    res = http_get_con_reintentos(f"https://api.mercadolibre.com/products/{catalog_id}", headers=headers, timeout=8, max_reintentos=1)
+    if res is None or res.status_code != 200:
+        return None
+    bb = (res.json() or {}).get("buy_box_winner")
+    if not isinstance(bb, dict) or not bb.get("price"):
+        return None
+    ship = bb.get("shipping") if isinstance(bb.get("shipping"), dict) else {}
+    iid = bb.get("item_id", "")
+    return {
+        "item_id": iid,
+        "catalog_id": catalog_id,
+        "price": float(bb.get("price") or 0.0),
+        "permalink": construir_url_canonica_meli(iid, "", catalog_id),
+        "seller_id": bb.get("seller_id"),
+        "logistic_type": ship.get("logistic_type", ""),
+        "free_shipping": bool(ship.get("free_shipping", False)),
+        "installments_qty": 1,
+        "installments_rate": 0.0,
+        "installments_total": 0.0,
+    }
+
+
+def consultar_ofertas_ean_para_matriz(
+    ean_limpio: str, descripcion: str, headers: Dict[str, str]
+) -> Tuple[List[Dict[str, Any]], str, Optional[Dict[str, Any]]]:
     raw_items: List[Dict[str, Any]] = []
     catalog_id = ""
     estado_origen = "SIN_MATCH"
@@ -960,10 +1045,13 @@ def consultar_ofertas_ean_para_matriz(ean_limpio: str, descripcion: str, headers
     if ean_limpio:
         url_ean = f"https://api.mercadolibre.com/products/search?status=active&site_id=MLA&product_identifier={ean_limpio}"
         res_p = http_get_con_reintentos(url_ean, headers=headers, timeout=8, max_reintentos=1)
-        if res_p is not None and res_p.status_code == 200:
-            p_results = res_p.json().get("results", []) or []
-            if p_results:
-                catalog_id = p_results[0].get("id", "")
+        if res_p is not None:
+            if res_p.status_code in (401, 403):
+                estado_origen = f"BLOQUEO_{res_p.status_code}"
+            elif res_p.status_code == 200:
+                p_results = res_p.json().get("results", []) or []
+                if p_results:
+                    catalog_id = p_results[0].get("id", "")
 
     if catalog_id:
         res_pi = http_get_con_reintentos(f"https://api.mercadolibre.com/products/{catalog_id}/items", headers=headers, timeout=8, max_reintentos=1)
@@ -1006,25 +1094,24 @@ def consultar_ofertas_ean_para_matriz(ean_limpio: str, descripcion: str, headers
                     raw_items = res_q.json().get("results", []) or []
                     if raw_items:
                         estado_origen = "API_SEARCH"
-                elif res_q.status_code == 403:
+                elif res_q.status_code in (401, 403):
                     estado_origen = "BLOQUEO_403"
 
-    ids_items = []
+    ids_items: List[str] = []
     for r in raw_items[:20]:
         iid = r.get("item_id") or r.get("id", "")
         if iid and str(iid).upper().startswith("MLA") and iid not in ids_items:
             ids_items.append(iid)
 
     detalles_map: Dict[str, Dict[str, Any]] = {}
-    if ids_items:
-        for i in range(0, len(ids_items), 20):
-            chunk = ids_items[i : i + 20]
-            res_m = http_get_con_reintentos(f"https://api.mercadolibre.com/items?ids={','.join(chunk)}", headers=headers, timeout=8, max_reintentos=1)
-            if res_m is not None and res_m.status_code == 200:
-                for entry in res_m.json():
-                    if entry.get("code") == 200:
-                        b = entry.get("body", {})
-                        detalles_map[b.get("id", "")] = b
+    for i in range(0, len(ids_items), 20):
+        chunk = ids_items[i : i + 20]
+        res_m = http_get_con_reintentos(f"https://api.mercadolibre.com/items?ids={','.join(chunk)}", headers=headers, timeout=8, max_reintentos=1)
+        if res_m is not None and res_m.status_code == 200:
+            for entry in res_m.json():
+                if entry.get("code") == 200:
+                    b = entry.get("body", {})
+                    detalles_map[b.get("id", "")] = b
 
     ofertas: List[Dict[str, Any]] = []
     for r in raw_items[:20]:
@@ -1038,9 +1125,9 @@ def consultar_ofertas_ean_para_matriz(ean_limpio: str, descripcion: str, headers
 
         ship = b.get("shipping") or r.get("shipping") or {}
         inst = r.get("installments") or {}
-        q_inst = int(inst.get("quantity", 1)) if isinstance(inst, dict) else 1
-        rate_inst = float(inst.get("rate", 0.0)) if isinstance(inst, dict) else 0.0
-        tot_inst = float(inst.get("total_amount", 0.0)) if isinstance(inst, dict) else 0.0
+        q_inst = int(inst.get("quantity", 1)) if isinstance(inst, dict) and inst else 1
+        rate_inst = float(inst.get("rate", 0.0)) if isinstance(inst, dict) and inst else 0.0
+        tot_inst = float(inst.get("total_amount", 0.0)) if isinstance(inst, dict) and inst else 0.0
 
         seller_id = b.get("seller_id") or (r.get("seller", {}).get("id") if isinstance(r.get("seller"), dict) else r.get("seller_id"))
 
@@ -1060,12 +1147,14 @@ def consultar_ofertas_ean_para_matriz(ean_limpio: str, descripcion: str, headers
         )
 
     ofertas.sort(key=lambda x: x["price"])
-    return ofertas, estado_origen
+    buybox = obtener_buybox_catalogo(catalog_id, headers) if catalog_id else None
+    return ofertas, estado_origen, buybox
 
 
 def dataframe_a_excel_bytes(df: pd.DataFrame, sheet_name: str = "Datos") -> bytes:
     output = io.BytesIO()
-    safe_sheet = re.sub(r"[\[\]\:\*\?\/\]", "_", str(sheet_name or "Datos"))[:31]
+    # FIX v197: la regex anterior no cerraba el corchete y lanzaba re.error en cada descarga
+    safe_sheet = re.sub(r"[\[\]:*?/\\]", "_", str(sheet_name or "Datos"))[:31] or "Datos"
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
         df.to_excel(writer, index=False, sheet_name=safe_sheet)
     return output.getvalue()
@@ -1101,6 +1190,39 @@ def _similitud_coseno(v1: Optional[np.ndarray], v2: Optional[np.ndarray]) -> flo
     return round(max(0.0, min(100.0, sim * 100.0)), 1)
 
 
+def _similitud_titulo(consulta: str, titulo: str) -> float:
+    if not consulta or not titulo:
+        return 0.0
+    return round(difflib.SequenceMatcher(None, consulta.lower().strip(), titulo.lower().strip()).ratio() * 100.0, 1)
+
+
+def _enriquecer_candidatos_con_items(candidatos: List[Dict[str, Any]], headers: Dict[str, str], access_token: str) -> None:
+    """Completa miniatura, ventas, stock y vendedor desde /items (los datos de /products/search no los traen)."""
+    ids = [c["id"] for c in candidatos if str(c.get("id", "")).upper().startswith("MLA") and not str(c.get("id", "")).upper().startswith("MLAU")]
+    detalles: Dict[str, Dict[str, Any]] = {}
+    for i in range(0, len(ids), 20):
+        res = http_get_con_reintentos(f"https://api.mercadolibre.com/items?ids={','.join(ids[i:i+20])}", headers=headers, timeout=8, max_reintentos=1)
+        if res is not None and res.status_code == 200:
+            for entry in res.json():
+                if entry.get("code") == 200:
+                    b = entry.get("body", {})
+                    detalles[b.get("id", "")] = b
+    for c in candidatos:
+        b = detalles.get(c.get("id", ""))
+        if not b:
+            continue
+        c["sold_quantity"] = int(b.get("sold_quantity") or 0)
+        c["available_quantity"] = int(b.get("available_quantity") or 0)
+        if not c.get("thumbnail"):
+            c["thumbnail"] = b.get("thumbnail", "")
+        if b.get("permalink"):
+            c["permalink"] = b["permalink"]
+        if b.get("price"):
+            c["price"] = float(b["price"])
+        if b.get("seller_id"):
+            c["seller_name"] = resolver_vendedor_nickname_oficial(b.get("seller_id"), access_token)
+
+
 def buscar_publicaciones_similares_por_imagen(
     consulta_base: str,
     img_bytes: Optional[bytes] = None,
@@ -1126,12 +1248,11 @@ def buscar_publicaciones_similares_por_imagen(
                 if res_p.status_code == 200:
                     for prod in (res_p.json().get("results", []) or [])[:8]:
                         cid = prod.get("id", "")
-                        cname = prod.get("name", "")
                         pics = prod.get("pictures", []) or []
                         thumb = pics[0].get("url", "") if pics and isinstance(pics[0], dict) else ""
-                        bb = prod.get("buy_box_winner") if isinstance(prod.get("buy_box_winner"), dict) else {}
+                        bb = obtener_buybox_catalogo(cid, headers) or {}
                         price_p = float(bb.get("price") or 0.0)
-                        item_p = bb.get("item_id") or cid
+                        item_p = bb.get("item_id") or ""
                         if price_p <= 0 and cid:
                             res_pi = http_get_con_reintentos(f"https://api.mercadolibre.com/products/{cid}/items", headers=headers, timeout=6)
                             if res_pi is not None and res_pi.status_code == 200:
@@ -1141,16 +1262,17 @@ def buscar_publicaciones_similares_por_imagen(
                                     item_p = its[0].get("item_id") or item_p
                         candidatos.append(
                             {
-                                "id": item_p,
-                                "title": cname,
+                                "id": item_p or cid,
+                                "title": prod.get("name", ""),
                                 "price": price_p,
-                                "available_quantity": int(bb.get("available_quantity") or 0),
-                                "sold_quantity": int(bb.get("sold_quantity") or 0),
+                                "available_quantity": 0,
+                                "sold_quantity": 0,
                                 "permalink": construir_url_canonica_meli(item_p, "", cid),
                                 "thumbnail": thumb,
                                 "seller_name": "Catálogo MeLi",
                             }
                         )
+                    _enriquecer_candidatos_con_items(candidatos, headers, access_token)
                 else:
                     diag["error"] = res_p.text[:200]
 
@@ -1183,17 +1305,20 @@ def buscar_publicaciones_similares_por_imagen(
     filas: List[Dict[str, Any]] = []
 
     for c in candidatos[:20]:
-        sim_pct = 0.0
+        sim_img = 0.0
         thumb_url = str(c.get("thumbnail") or "").strip()
         if vec_ref is not None and thumb_url.startswith("http"):
             r_img = http_get_con_reintentos(thumb_url, headers=get_web_headers(), timeout=5, max_reintentos=1)
             if r_img is not None and r_img.status_code == 200 and r_img.content:
-                vec_cand = _calcular_huella_visual(r_img.content)
-                sim_pct = _similitud_coseno(vec_ref, vec_cand)
+                sim_img = _similitud_coseno(vec_ref, _calcular_huella_visual(r_img.content))
+        sim_tit = _similitud_titulo(consulta_base, str(c.get("title", "")))
+        puntaje = round(0.4 * sim_img + 0.6 * sim_tit, 1) if vec_ref is not None else sim_tit
 
         filas.append(
             {
-                "Similitud Imagen (%)": sim_pct,
+                "Puntaje (%)": puntaje,
+                "Similitud Imagen (%)": sim_img,
+                "Similitud Título (%)": sim_tit,
                 "Miniatura": thumb_url,
                 "ID": c.get("id", ""),
                 "Publicación": c.get("title", ""),
@@ -1205,181 +1330,14 @@ def buscar_publicaciones_similares_por_imagen(
             }
         )
 
-    if vec_ref is not None:
-        filas.sort(key=lambda x: (-x["Similitud Imagen (%)"], x["Precio ($)"]))
-    else:
-        filas.sort(key=lambda x: x["Precio ($)"])
-
+    filas.sort(key=lambda x: (-x["Puntaje (%)"], x["Precio ($)"]))
     return filas, diag
 
 
 # ------------------------------------------------------------------------------
-# RADIOGRAFÍA MLA & ANÁLISIS DE MERCADO (SOLAPA 3)
+# MOTOR DE COMPETENCIA (SOLAPAS 1 Y 2) — solo API oficial, sin scraping del sitio
 # ------------------------------------------------------------------------------
-@st.cache_data(ttl=900)
-def analizar_mla_y_mercado(query_mla: str, access_token: str = "") -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
-    headers = get_meli_headers(access_token)
-    parsed = extraer_ids_meli_avanzado(query_mla)
-    item_foco: Optional[Dict[str, Any]] = None
-    catalog_id = parsed.get("catalog_id", "")
-
-    for cand_id in [x for x in [parsed.get("item_id"), parsed.get("alt_item_id")] if x]:
-        res_it = http_get_con_reintentos(f"https://api.mercadolibre.com/items/{cand_id}", headers=headers, timeout=8)
-        if res_it is not None and res_it.status_code == 200:
-            b = res_it.json()
-            stk = int(b.get("available_quantity", 0))
-            vars_list = b.get("variations", [])
-            if isinstance(vars_list, list) and vars_list:
-                stk_v = sum(int(v.get("available_quantity", 0)) for v in vars_list if isinstance(v, dict))
-                if stk_v > 0:
-                    stk = stk_v
-            if not catalog_id and b.get("catalog_product_id"):
-                catalog_id = b["catalog_product_id"]
-            item_foco = {
-                "id": b.get("id", cand_id),
-                "title": b.get("title", ""),
-                "price": float(b.get("price") or 0.0),
-                "stock": stk,
-                "sold_quantity": int(b.get("sold_quantity", 0)),
-                "category_id": b.get("category_id", "MLA4765"),
-                "catalog_product_id": b.get("catalog_product_id", ""),
-                "vendedor_name": resolver_vendedor_nickname_oficial(b.get("seller_id"), access_token),
-                "permalink": construir_url_canonica_meli(b.get("id", cand_id), b.get("permalink", ""), catalog_id),
-            }
-            break
-
-    q_busq = catalog_id or (item_foco["title"] if item_foco else parsed["raw"])
-    _, _, items_mercado, _, _ = buscar_competencia_integral_ean(
-        q_busq,
-        access_token=access_token,
-        titulo_gold=item_foco["title"] if item_foco else "",
-    )
-    return item_foco, items_mercado
-
-
-# ------------------------------------------------------------------------------
-# MOTOR DE COMPETENCIA & EXTRACCIÓN WEB MEJORADA (SOLAPA 2)
-# ------------------------------------------------------------------------------
-def _parsear_bloques_html_meli(html: str, catalog_id: str, variantes: List[str]) -> List[Dict[str, Any]]:
-    encontrados: List[Dict[str, Any]] = []
-    vistos: set = set()
-
-    bloques_json = re.finditer(
-        r'"id"\s*:\s*"(MLA\d{6,14})".{0,900}?"price"\s*:\s*(\d+(?:\.\d+)?)',
-        html,
-        re.DOTALL,
-    )
-    for m in bloques_json:
-        item_id = m.group(1).upper()
-        try:
-            precio_val = float(m.group(2))
-        except ValueError:
-            continue
-        if precio_val <= 100 or (item_id, precio_val) in vistos:
-            continue
-        vistos.add((item_id, precio_val))
-
-        segmento = html[max(0, m.start() - 300) : min(len(html), m.end() + 500)]
-        m_tit = re.search(r'"title"\s*:\s*"([^"]{6,140})"', segmento)
-        titulo_val = m_tit.group(1) if m_tit else (variantes[0] if variantes else f"Publicación {item_id}")
-
-        encontrados.append(
-            {
-                "vendedor_name": "Mercado Libre (Web JSON)",
-                "id": item_id,
-                "title": titulo_val,
-                "price": precio_val,
-                "installments_qty": 1,
-                "listing_type_id": "gold_pro",
-                "stock": 0,
-                "sold_quantity": 0,
-                "permalink": construir_url_canonica_meli(item_id, "", catalog_id),
-                "category_id": "MLA4765",
-            }
-        )
-
-    if encontrados:
-        return encontrados
-
-    bloques_mla = [x.replace("-", "").upper() for x in re.findall(r"(MLA-?\d{6,14})", html)]
-    precios_raw = re.findall(r'"price"\s*:\s*(\d+(?:\.\d+)?)', html)
-    if not precios_raw:
-        precios_raw = re.findall(r'"amount"\s*:\s*(\d+(?:\.\d+)?)', html)
-    if not precios_raw:
-        precios_pesos = re.findall(
-            r'class="[^"]*andes-money-amount__fraction[^"]*"[^>]*>([\d.]+)</span>',
-            html,
-            re.DOTALL,
-        )
-        precios_raw = [p.replace(".", "") for p in precios_pesos if p.replace(".", "").isdigit()]
-
-    titulos_raw = re.findall(r'"title"\s*:\s*"([^"]{6,140})"', html)
-
-    for idx_p, p_str in enumerate(precios_raw[:25]):
-        try:
-            precio_val = float(p_str)
-        except ValueError:
-            continue
-        if precio_val <= 100:
-            continue
-
-        item_raw = bloques_mla[idx_p] if idx_p < len(bloques_mla) else (catalog_id or f"WEB-{idx_p + 1}")
-        titulo_val = titulos_raw[idx_p] if idx_p < len(titulos_raw) else (variantes[0] if variantes else "Publicación Mercado Libre")
-        if (item_raw, precio_val) in vistos:
-            continue
-        vistos.add((item_raw, precio_val))
-
-        encontrados.append(
-            {
-                "vendedor_name": "Mercado Libre (Web)",
-                "id": item_raw,
-                "title": titulo_val,
-                "price": precio_val,
-                "installments_qty": 1,
-                "listing_type_id": "gold_pro",
-                "stock": 0,
-                "sold_quantity": 0,
-                "permalink": construir_url_canonica_meli(item_raw, "", catalog_id),
-                "category_id": "MLA4765",
-            }
-        )
-
-    return encontrados
-
-
-def extraer_competencia_web_publica(
-    catalog_id: str, variantes: List[str], diagnostico: List[str]
-) -> List[Dict[str, Any]]:
-    urls_candidatas: List[Tuple[str, str]] = []
-    if catalog_id:
-        urls_candidatas.append((f"Catálogo Web {catalog_id}", f"https://www.mercadolibre.com.ar/p/{catalog_id}"))
-
-    for var_q in variantes[:3]:
-        slug = re.sub(r"[^a-zA-Z0-9]+", "-", var_q.strip().lower()).strip("-")
-        if slug:
-            urls_candidatas.append((f"Listado Web '{var_q}'", f"https://listado.mercadolibre.com.ar/{slug}"))
-
-    headers_web = get_web_headers()
-    for etiqueta, url_obj in urls_candidatas:
-        try:
-            resp = requests.get(url_obj, headers=headers_web, timeout=10, allow_redirects=True)
-            html = resp.text or ""
-            diagnostico.append(f"{etiqueta} -> HTTP {resp.status_code} ({len(html)} bytes)")
-            if resp.status_code != 200 or len(html) < 1500:
-                continue
-
-            items_html = _parsear_bloques_html_meli(html, catalog_id, variantes)
-            diagnostico.append(f"{etiqueta} -> {len(items_html)} ofertas extraídas del HTML")
-            if items_html:
-                items_html.sort(key=lambda x: x["price"])
-                return items_html
-        except Exception as exc:
-            diagnostico.append(f"{etiqueta} -> Error: {exc}")
-
-    return []
-
-
-@st.cache_data(ttl=900)
+@ttl_cache(900, is_ok=lambda r: bool(r[2]))
 def buscar_competencia_integral_ean(
     query_key: str,
     access_token: Optional[str] = None,
@@ -1396,6 +1354,19 @@ def buscar_competencia_integral_ean(
     fuente_datos = "API Mercado Libre"
     diagnostico: List[str] = []
 
+    # Si es un ID de ítem, obtener su catálogo; si no existe como ítem, probar como ID de catálogo
+    if type_input == "ITEM_ID" and clean_val:
+        res_it = http_get_con_reintentos(f"https://api.mercadolibre.com/items/{clean_val}", headers=headers, timeout=8)
+        if res_it is not None:
+            diagnostico.append(f"/items/{clean_val} -> HTTP {res_it.status_code}")
+            if res_it.status_code == 200:
+                it_json = res_it.json()
+                catalog_id = it_json.get("catalog_product_id") or ""
+                if not product_title:
+                    product_title = it_json.get("title", "")
+            else:
+                catalog_id = clean_val
+
     if type_input == "EAN" and clean_val:
         url_ean = f"https://api.mercadolibre.com/products/search?status=active&site_id=MLA&product_identifier={clean_val}"
         res_p = http_get_con_reintentos(url_ean, headers=headers, timeout=8)
@@ -1408,7 +1379,7 @@ def buscar_competencia_integral_ean(
                     product_title = p_results[0].get("name", product_title)
 
     if not catalog_id:
-        q_cat_text = " ".join(filter(None, [titulo_gold.strip(), articulo_gold.strip()])).strip()
+        q_cat_text = " ".join(filter(None, [titulo_gold.strip(), articulo_gold.strip(), product_title])).strip()
         if not q_cat_text and type_input == "TEXT":
             q_cat_text = clean_val
         if q_cat_text:
@@ -1464,7 +1435,9 @@ def buscar_competencia_integral_ean(
             search_terms.append(sin_cod)
     if articulo_gold.strip():
         search_terms.append(articulo_gold.strip())
-    if clean_val and clean_val not in search_terms:
+    if product_title and product_title not in search_terms:
+        search_terms.append(product_title)
+    if clean_val and type_input in ("EAN", "TEXT") and clean_val not in search_terms:
         search_terms.append(clean_val)
 
     if not raw_items:
@@ -1491,32 +1464,28 @@ def buscar_competencia_integral_ean(
             list_ids.append(i_id)
 
     detalles_dict: Dict[str, Dict[str, Any]] = {}
-    if list_ids:
-        for i in range(0, len(list_ids), 20):
-            chunk = list_ids[i : i + 20]
-            ids_str = ",".join(chunk)
-            url_multiget = f"https://api.mercadolibre.com/items?ids={ids_str}"
-            res_m = http_get_con_reintentos(url_multiget, headers=headers, timeout=8)
-            if res_m is not None and res_m.status_code == 200:
-                for entry in res_m.json():
-                    if entry.get("code") == 200:
-                        b = entry.get("body", {})
-                        it_id = b.get("id")
-                        stk = int(b.get("available_quantity", 0))
-                        vars_list = b.get("variations", [])
-                        if vars_list and isinstance(vars_list, list):
-                            stk_vars = sum(int(v.get("available_quantity", 0)) for v in vars_list if isinstance(v, dict))
-                            if stk_vars > 0:
-                                stk = stk_vars
-                        detalles_dict[it_id] = {
-                            "title_real": b.get("title", ""),
-                            "stock_real": stk,
-                            "sold_real": int(b.get("sold_quantity", 0)),
-                            "price_real": float(b.get("price", 0.0)),
-                            "category_real": b.get("category_id", "MLA4765"),
-                            "permalink_real": b.get("permalink", ""),
-                            "seller_id": b.get("seller_id"),
-                        }
+    for i in range(0, len(list_ids), 20):
+        chunk = list_ids[i : i + 20]
+        res_m = http_get_con_reintentos(f"https://api.mercadolibre.com/items?ids={','.join(chunk)}", headers=headers, timeout=8)
+        if res_m is not None and res_m.status_code == 200:
+            for entry in res_m.json():
+                if entry.get("code") == 200:
+                    b = entry.get("body", {})
+                    stk = int(b.get("available_quantity", 0))
+                    vars_list = b.get("variations", [])
+                    if vars_list and isinstance(vars_list, list):
+                        stk_vars = sum(int(v.get("available_quantity", 0)) for v in vars_list if isinstance(v, dict))
+                        if stk_vars > 0:
+                            stk = stk_vars
+                    detalles_dict[b.get("id")] = {
+                        "title_real": b.get("title", ""),
+                        "stock_real": stk,
+                        "sold_real": int(b.get("sold_quantity", 0)),
+                        "price_real": float(b.get("price", 0.0)),
+                        "category_real": b.get("category_id", "MLA4765"),
+                        "permalink_real": b.get("permalink", ""),
+                        "seller_id": b.get("seller_id"),
+                    }
 
     items_procesados: List[Dict[str, Any]] = []
     for r in raw_items[:50]:
@@ -1533,8 +1502,8 @@ def buscar_competencia_integral_ean(
 
         nickname = resolver_vendedor_nickname_oficial(seller_id, access_token or "")
         url_oficial = construir_url_canonica_meli(item_id, det.get("permalink_real") or r.get("permalink", ""), catalog_id)
-        inst = r.get("installments", {})
-        q_c = inst.get("quantity", 1) if isinstance(inst, dict) else 1
+        inst = r.get("installments")
+        q_c: Optional[int] = int(inst.get("quantity", 1)) if isinstance(inst, dict) and inst else None
 
         title_final = det.get("title_real") or r.get("title") or product_title or f"Publicación {item_id}"
         stock_final = det.get("stock_real", int(r.get("available_quantity", 0)))
@@ -1561,121 +1530,52 @@ def buscar_competencia_integral_ean(
         )
 
     if not items_procesados:
-        variantes_web = [t for t in [product_title, titulo_gold.strip(), articulo_gold.strip(), clean_val] if t]
-        items_web = extraer_competencia_web_publica(catalog_id, variantes_web, diagnostico)
-        if items_web:
-            items_procesados = items_web
-            fuente_datos = f"Respaldo Web Público ({catalog_id or variantes_web[0]})"
-        else:
-            fuente_datos = "sin_resultados_o_bloqueado"
+        fuente_datos = "sin_resultados_o_bloqueado"
+        diagnostico.append("Sin ofertas desde la API. Revisá el token (solapa 🧪 Diagnóstico API) o probá con otro código.")
 
     items_procesados.sort(key=lambda x: x["price"])
     return catalog_id, product_title, items_procesados, fuente_datos, diagnostico
 
 
-def extraer_web_fallback_universal(parsed_meli: Dict[str, str], res_data: Dict[str, Any]) -> bool:
-    urls_a_probar: List[str] = []
-    if parsed_meli.get("url_original"):
-        urls_a_probar.append(parsed_meli["url_original"])
+@ttl_cache(900, is_ok=lambda r: bool(r[0]) or bool(r[1]))
+def analizar_mla_y_mercado(query_mla: str, access_token: str = "") -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+    headers = get_meli_headers(access_token)
+    parsed = extraer_ids_meli_avanzado(query_mla)
+    item_foco: Optional[Dict[str, Any]] = None
+    catalog_id = parsed.get("catalog_id", "")
 
-    c_id = parsed_meli.get("catalog_id")
-    i_id = parsed_meli.get("item_id")
-    alt_id = parsed_meli.get("alt_item_id")
+    for cand_id in [x for x in [parsed.get("item_id"), parsed.get("alt_item_id")] if x]:
+        res_it = http_get_con_reintentos(f"https://api.mercadolibre.com/items/{cand_id}", headers=headers, timeout=8)
+        if res_it is not None and res_it.status_code == 200:
+            b = res_it.json()
+            stk = int(b.get("available_quantity", 0))
+            vars_list = b.get("variations", [])
+            if isinstance(vars_list, list) and vars_list:
+                stk_v = sum(int(v.get("available_quantity", 0)) for v in vars_list if isinstance(v, dict))
+                if stk_v > 0:
+                    stk = stk_v
+            if not catalog_id and b.get("catalog_product_id"):
+                catalog_id = b["catalog_product_id"]
+            item_foco = {
+                "id": b.get("id", cand_id),
+                "title": b.get("title", ""),
+                "price": float(b.get("price") or 0.0),
+                "stock": stk,
+                "sold_quantity": int(b.get("sold_quantity", 0)),
+                "category_id": b.get("category_id", "MLA4765"),
+                "catalog_product_id": b.get("catalog_product_id", ""),
+                "vendedor_name": resolver_vendedor_nickname_oficial(b.get("seller_id"), access_token),
+                "permalink": construir_url_canonica_meli(b.get("id", cand_id), b.get("permalink", ""), catalog_id),
+            }
+            break
 
-    if c_id:
-        urls_a_probar.append(f"https://www.mercadolibre.com.ar/p/{c_id}")
-    for candidate in [i_id, alt_id]:
-        if candidate and candidate.startswith("MLA"):
-            num_part = re.sub(r"\D", "", candidate)
-            if num_part:
-                urls_a_probar.append(f"https://articulo.mercadolibre.com.ar/MLA-{num_part}")
-                urls_a_probar.append(f"https://www.mercadolibre.com.ar/up/{candidate}")
-
-    headers_web = get_web_headers()
-
-    for url_web in dict.fromkeys(urls_a_probar):
-        try:
-            r = requests.get(url_web, headers=headers_web, timeout=10, allow_redirects=True)
-            if r.status_code != 200 or len(r.text) < 1500:
-                continue
-
-            html = r.text
-            encontrado = False
-
-            m_title = re.search(r'<h1[^>]*class="[^"]*ui-pdp-title[^"]*"[^>]*>(.*?)</h1>', html, re.DOTALL)
-            if not m_title:
-                m_title = re.search(r'<meta property="og:title" content="([^"]+)"', html)
-            if m_title:
-                tit = re.sub(r"<[^>]+>", "", m_title.group(1)).replace(" | MercadoLibre", "").strip()
-                if tit and "Mercado Libre" not in tit and len(tit) > 3:
-                    res_data["family_name"] = tit[:60]
-                    encontrado = True
-
-            m_price = re.search(r'"price"\s*:\s*(\d+(?:\.\d+)?)', html)
-            if m_price:
-                p_val = float(m_price.group(1))
-                if p_val > 100:
-                    res_data["pvp_sugerido"] = p_val
-                    res_data["etiqueta_precio"] = "🌐 PVP Clonado de Publicación"
-                    encontrado = True
-
-            for m_img in re.findall(r'https://http2\.mlstatic\.com/D_NQ_NP_[^"\'\s>\\]+\.(?:jpg|webp|png)', html):
-                clean_img = (
-                    m_img.replace("-O.webp", "-O.jpg")
-                    .replace("-F.webp", "-O.jpg")
-                    .replace("-I.jpg", "-O.jpg")
-                    .replace("-V.jpg", "-O.jpg")
-                )
-                if clean_img not in res_data["fotos"] and len(res_data["fotos"]) < 10:
-                    res_data["fotos"].append(clean_img)
-
-            m_brand = re.search(r'"brand"\s*:\s*\{\s*"@type"\s*:\s*"Brand"\s*,\s*"name"\s*:\s*"([^"]+)"', html)
-            if m_brand:
-                res_data["marca"] = m_brand.group(1).strip()
-            else:
-                m_b_spec = re.search(r">Marca<.*?<span[^>]*>([^<]+)</span>", html, re.DOTALL)
-                if m_b_spec:
-                    res_data["marca"] = m_b_spec.group(1).strip()
-
-            m_m_spec = re.search(r">Modelo<.*?<span[^>]*>([^<]+)</span>", html, re.DOTALL)
-            if m_m_spec:
-                res_data["modelo"] = m_m_spec.group(1).strip()
-
-            m_cat_prod = re.search(r'"catalog_product_id"\s*:\s*"(MLA\d+)"', html)
-            if m_cat_prod:
-                res_data["cat_product_id"] = m_cat_prod.group(1)
-            elif c_id:
-                res_data["cat_product_id"] = c_id
-
-            m_cat = re.search(r'"category_id"\s*:\s*"(MLA\d+)"', html)
-            if m_cat:
-                res_data["cat_meli_id"] = m_cat.group(1)
-
-            m_desc = re.search(r'<p[^>]*class="[^"]*ui-pdp-description__content[^"]*"[^>]*>(.*?)</p>', html, re.DOTALL)
-            if m_desc:
-                desc_clean = re.sub(r"<br\s*/?>", "\n", m_desc.group(1))
-                desc_clean = re.sub(r"<[^>]+>", "", desc_clean).strip()
-                if desc_clean:
-                    res_data["descripcion"] = desc_clean
-
-            for label_pat, key_dest in [
-                (r">Ancho<", "ancho"),
-                (r">Altura<|>Alto<", "alto"),
-                (r">Profundidad<|>Largo<", "prof"),
-                (r">Peso<", "peso"),
-            ]:
-                if not res_data.get(key_dest):
-                    m_dim = re.search(label_pat + r".*?<span[^>]*>([^<]+)</span>", html, re.DOTALL | re.IGNORECASE)
-                    if m_dim:
-                        res_data[key_dest] = m_dim.group(1).strip()
-
-            if encontrado:
-                res_data["exito_externo"] = True
-                return True
-        except Exception:
-            continue
-
-    return False
+    q_busq = catalog_id or (item_foco["title"] if item_foco else parsed["raw"])
+    _, _, items_mercado, _, _ = buscar_competencia_integral_ean(
+        q_busq,
+        access_token=access_token,
+        titulo_gold=item_foco["title"] if item_foco else "",
+    )
+    return item_foco, items_mercado
 
 
 def extraer_ficha_completa_meli(query_builder: str, access_token: str = "") -> Dict[str, Any]:
@@ -1708,9 +1608,7 @@ def extraer_ficha_completa_meli(query_builder: str, access_token: str = "") -> D
         "cant_cajas_matriz": 1,
     }
 
-    found_mat_b, _, _, _, _, cant_cajas_m, _ = buscar_datos_en_matriz(
-        query_builder, res_data["pvp_sugerido"] or 100000.0
-    )
+    found_mat_b, _, _, _, _, cant_cajas_m, _ = buscar_datos_en_matriz(query_builder, res_data["pvp_sugerido"] or 100000.0)
     if found_mat_b:
         res_data["ancho"], res_data["alto"], res_data["prof"], res_data["peso"] = buscar_datos_en_matriz_completa(query_builder)
         res_data["found_matriz"] = True
@@ -1728,6 +1626,8 @@ def extraer_ficha_completa_meli(query_builder: str, access_token: str = "") -> D
             if results:
                 parsed_meli["tipo"] = "MELI_URL_OR_ID"
                 parsed_meli["catalog_id"] = results[0].get("id", "")
+        elif r_ean is not None:
+            res_data["error_api"] = f"/products/search -> HTTP {r_ean.status_code}"
 
     if parsed_meli["tipo"] == "MELI_URL_OR_ID":
         c_candidates = [x for x in [parsed_meli["catalog_id"], parsed_meli["alt_item_id"]] if x]
@@ -1781,6 +1681,8 @@ def extraer_ficha_completa_meli(query_builder: str, access_token: str = "") -> D
                             res_data["prof"] = vname
                         elif aid in ["PACKAGE_WEIGHT", "WEIGHT"] and vname:
                             res_data["peso"] = vname
+            elif res_prod is not None:
+                errores_http.append(f"/products/{c_id} -> HTTP {res_prod.status_code}")
 
         if resolved_item_id and resolved_item_id not in i_candidates:
             i_candidates.insert(0, resolved_item_id)
@@ -1855,10 +1757,8 @@ def extraer_ficha_completa_meli(query_builder: str, access_token: str = "") -> D
             elif res_item is not None:
                 errores_http.append(f"/items/{i_id} -> HTTP {res_item.status_code}")
 
-        if not res_data["exito_externo"]:
-            ok_web = extraer_web_fallback_universal(parsed_meli, res_data)
-            if not ok_web and errores_http:
-                res_data["error_api"] = " | ".join(errores_http)
+        if not res_data["exito_externo"] and errores_http:
+            res_data["error_api"] = " | ".join(errores_http)
 
     if not res_data["exito_externo"] and parsed_meli["tipo"] == "TEXT" and len(query_builder.strip()) > 3:
         _, _, items_busq, _, _ = buscar_competencia_integral_ean(query_builder.strip(), access_token)
@@ -1891,23 +1791,27 @@ with st.sidebar:
     st.title("⚡ Control Panel")
     st.caption(f"Versión activa: **{APP_VERSION}**")
 
-    if st.button("🧹 Limpiar Caché de Consultas", use_container_width=True):
-        st.cache_data.clear()
+    if st.button("🧹 Limpiar Caché de Consultas", key="btn_clear_cache", **S_BTN):
+        limpiar_todas_las_cachés()
         st.success("✅ Caché limpiada.")
         st.rerun()
 
     st.markdown("---")
     st.subheader("🔗 Conexión Mercado Libre")
 
+    if st.session_state["login_error"]:
+        st.error(st.session_state["login_error"])
+
     manual_token = st.text_input("Access Token Directo (Opcional)", value=st.session_state["access_token"], type="password")
     if manual_token != st.session_state["access_token"]:
         st.session_state["access_token"] = manual_token.strip()
+        st.session_state.pop("token_check", None)
         st.session_state["user_info"] = obtener_perfil_meli(st.session_state["access_token"])
-        sincronizar_tarifas_financiacion_meli(st.session_state["access_token"])
+        st.session_state["tarifas_consultadas"] = False
         st.rerun()
 
     if st.session_state["refresh_token"] and CLIENT_SECRET:
-        if st.button("♻️ Renovar Token con Refresh Token", use_container_width=True):
+        if st.button("♻️ Renovar Token con Refresh Token", key="btn_refresh_tok", **S_BTN):
             ok_ref, msg_ref = refrescar_access_token_meli(st.session_state["refresh_token"])
             if ok_ref:
                 st.session_state["user_info"] = obtener_perfil_meli(st.session_state["access_token"])
@@ -1916,23 +1820,50 @@ with st.sidebar:
             else:
                 st.error(f"No se pudo renovar el token: {msg_ref}")
 
-    if st.session_state["access_token"]:
+    estado_token = validar_estado_token()
+    if estado_token == "ok":
         nickname = st.session_state["user_info"].get("nickname", "Conectado")
         st.success(f"🟢 Vendedor: **{nickname}**")
-        if st.button("🔄 Actualizar Tarifas API"):
-            sincronizar_tarifas_financiacion_meli(st.session_state["access_token"])
-            st.success("¡Tarifas sincronizadas con MeLi!")
+    elif estado_token == "vencido":
+        st.error("🔴 Token vencido o inválido. Reconectá la cuenta o renová el token.")
+    elif estado_token == "error":
+        st.warning("🟡 No se pudo verificar el token (error de red o de la API).")
+
+    if st.session_state["access_token"]:
+        if st.button("🔄 Revalidar token", key="btn_revalidar"):
+            validar_estado_token(forzar=True)
             st.rerun()
-        if st.button("Desconectar MeLi"):
+        if st.button("Desconectar MeLi", key="btn_desconectar"):
             st.session_state["access_token"] = ""
             st.session_state["refresh_token"] = ""
             st.session_state["user_info"] = {}
-            st.session_state["tarifas_actualizadas_api"] = False
+            st.session_state["tarifas_consultadas"] = False
+            st.session_state.pop("token_check", None)
             st.rerun()
     else:
         st.warning("⚠️ Sin conexión activa")
-        url_auth = obtener_url_login_meli()
-        st.link_button("🔗 CONECTAR CON MERCADO LIBRE", url_auth, type="primary", use_container_width=True)
+        st.link_button("🔗 CONECTAR CON MERCADO LIBRE", obtener_url_login_meli(), type="primary", **S_LINK)
+
+    st.markdown("---")
+    st.subheader("💰 Parámetros fiscales y comisiones")
+    st.checkbox(
+        "El PVP ya incluye IVA (débito = PVP × 21/121)",
+        key="pvp_incluye_iva",
+        help="Si lo desmarcás, el simulador resta 21% del PVP como antes.",
+    )
+    with st.expander("⚙️ Tasas de comisión de referencia"):
+        st.caption("Son valores de referencia editables. Para la comisión real por categoría usá la consulta en 'Costos & Margen'.")
+        df_tasas = pd.DataFrame(
+            [
+                {"Modalidad": k, "Comisión base": v["comision_base"], "Tasa finan.": v["tasa_finan"]}
+                for k, v in st.session_state["tasas_cuotas"].items()
+            ]
+        )
+        ed_tasas = st.data_editor(df_tasas, hide_index=True, disabled=["Modalidad"], key="editor_tasas")
+        st.session_state["tasas_cuotas"] = {
+            str(r["Modalidad"]): {"comision_base": float(r["Comisión base"]), "tasa_finan": float(r["Tasa finan."])}
+            for _, r in ed_tasas.iterrows()
+        }
 
     st.markdown("---")
     st.subheader("📁 Centro Unificado de Cargas")
@@ -1940,18 +1871,25 @@ with st.sidebar:
     with st.expander("📄 1. Lista Gold (Costos)", expanded=True):
         uploaded_gold = st.file_uploader("Subir Lista Gold (Excel/CSV)", type=["xlsx", "csv"], key="uploader_gold_side")
         if uploaded_gold is not None:
-            st.session_state["lista_gold_df"] = procesar_archivo_lista_gold(uploaded_gold)
+            sig_gold = (uploaded_gold.name, uploaded_gold.size)
+            if st.session_state["gold_sig"] != sig_gold:
+                st.session_state["lista_gold_df"] = procesar_archivo_lista_gold(uploaded_gold)
+                st.session_state["gold_sig"] = sig_gold
             if st.session_state["lista_gold_df"] is not None:
                 st.success("✅ Lista Gold vinculada.")
 
     with st.expander("📦 2. Matriz Logística (Bultos)", expanded=True):
         uploaded_matriz = st.file_uploader("Subir Matriz de Artículos (Excel)", type=["xlsx"], key="uploader_matriz_side")
         if uploaded_matriz is not None:
-            try:
-                st.session_state["matriz_custom_df"] = pd.read_excel(uploaded_matriz)
+            sig_mat = (uploaded_matriz.name, uploaded_matriz.size)
+            if st.session_state["matriz_sig"] != sig_mat:
+                try:
+                    st.session_state["matriz_custom_df"] = pd.read_excel(uploaded_matriz)
+                    st.session_state["matriz_sig"] = sig_mat
+                except Exception as e:
+                    st.error(f"Error al leer matriz: {e}")
+            if st.session_state["matriz_custom_df"] is not None:
                 st.success("✅ Matriz Logística cargada.")
-            except Exception as e:
-                st.error(f"Error al leer matriz: {e}")
 
 # ------------------------------------------------------------------------------
 # HEADER PRINCIPAL COMPACTO (SLATE & ESMERALDA)
@@ -1959,9 +1897,12 @@ with st.sidebar:
 matriz_banner_df = cargar_matriz_articulos_oficial()
 gold_banner_df = st.session_state["lista_gold_df"]
 
-conectado_meli = bool(st.session_state["access_token"])
-nick_banner = st.session_state["user_info"].get("nickname", "Cuenta Activa") if conectado_meli else "Desconectado"
-estado_meli_html = f'<span style="color:#34d399;">●</span> {nick_banner}' if conectado_meli else '<span style="color:#f59e0b;">●</span> Sin vincular'
+if estado_token == "ok":
+    estado_meli_html = f'<span style="color:#34d399;">●</span> {st.session_state["user_info"].get("nickname", "Cuenta Activa")}'
+elif estado_token in ("vencido", "error"):
+    estado_meli_html = '<span style="color:#ef4444;">●</span> Token inválido'
+else:
+    estado_meli_html = '<span style="color:#f59e0b;">●</span> Sin vincular'
 
 skus_gold_txt = f"{len(gold_banner_df):,} artículos".replace(",", ".") if gold_banner_df is not None else "Sin cargar"
 skus_matriz_txt = f"{len(matriz_banner_df):,} artículos".replace(",", ".") if matriz_banner_df is not None else "Sin cargar"
@@ -2011,31 +1952,44 @@ MENU_ITEMS = [
     ("🧪", "Diagnóstico API"),
 ]
 
+tab_activa = int(st.session_state["active_tab"])
+
+# Estilo de la pestaña activa (la clase st-key-<key> la agrega Streamlit al contenedor del botón)
+st.markdown(
+    f"""
+    <style>
+    .st-key-nav_btn_{tab_activa} button {{
+        background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%) !important;
+        color: #ffffff !important;
+        border: 1px solid #0f172a !important;
+        border-bottom: 3px solid #10b981 !important;
+        box-shadow: 0 4px 12px rgba(15, 23, 42, 0.22) !important;
+    }}
+    .st-key-nav_btn_{tab_activa} button p {{ color: #ffffff !important; }}
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
 nav_cols = st.columns(len(MENU_ITEMS), gap="small")
 for idx, (icono, titulo_corto) in enumerate(MENU_ITEMS):
     with nav_cols[idx]:
-        es_activo = st.session_state["active_tab"] == idx
-        clase_btn = "nav-btn-wrap nav-btn-active" if es_activo else "nav-btn-wrap nav-btn-inactive"
-        st.markdown(f'<div class="{clase_btn}">', unsafe_allow_html=True)
-        if st.button(f"{icono} {titulo_corto}", key=f"nav_btn_{idx}", use_container_width=True):
+        if st.button(f"{icono} {titulo_corto}", key=f"nav_btn_{idx}", **S_BTN):
             st.session_state["active_tab"] = idx
             st.rerun()
-        st.markdown("</div>", unsafe_allow_html=True)
 
 st.markdown("<hr style='margin: 8px 0 16px 0; border-color: #e2e8f0;'>", unsafe_allow_html=True)
-
-tab_activa = st.session_state["active_tab"]
 
 # ------------------------------------------------------------------------------
 # SECCIÓN 0: SIMULACIÓN DE COSTOS & AUDITORÍA NETA
 # ------------------------------------------------------------------------------
 if tab_activa == 0:
     st.header("🧮 Simulación de Costos & Auditoría Neta Real")
-    st.caption("Cálculo preciso de rentabilidad libre a bolsillo descontando comisiones, IIBB, IVA (24.5%) y flete por bulto.")
+    st.caption("Cálculo de rentabilidad libre a bolsillo descontando comisión, IIBB, IVA y flete por bulto.")
 
     opciones_ean_gold_s1 = extraer_opciones_ean_lista_gold()
 
-    def actualizar_desde_selectbox_s1():
+    def actualizar_desde_selectbox_s1() -> None:
         sel = st.session_state.get("select_gold_dropdown_s1", "")
         if sel:
             for lbl, ean_v in opciones_ean_gold_s1:
@@ -2058,9 +2012,9 @@ if tab_activa == 0:
         query_costos = st.text_input("Código SKU / EAN / MLA / URL", key="q_costos")
     with c_s2:
         st.write("")
-        btn_calc_costos = st.button("🧮 CALCULAR COSTOS", type="primary", use_container_width=True)
+        btn_calc_costos = st.button("🧮 CALCULAR COSTOS", type="primary", key="btn_calc_costos", **S_BTN)
 
-    if btn_calc_costos or query_costos:
+    if btn_calc_costos or query_costos.strip():
         found_gold, costo_gold_val, desc_g, art_g = buscar_costo_y_titulo_en_lista_gold(query_costos)
         pvp_default_sugerido = round(costo_gold_val * 2.0, 2) if found_gold else 208000.0
 
@@ -2074,37 +2028,48 @@ if tab_activa == 0:
             if not found_gold:
                 st.markdown('<div class="badge-missing">❌ SKU no hallado en Lista Gold. Usando base manual.</div>', unsafe_allow_html=True)
             else:
-                st.success(f"✅ Costo base Lista Gold: **${costo_gold_val:,.2f}** ({desc_g})")
+                st.success(f"✅ Costo base Lista Gold: **{fm(costo_gold_val)}** ({desc_g})")
         with col_st2:
             if not found_mat:
-                st.warning("⚠️ SKU no hallado en Matriz Logística. Usando costo de envío oficial estándar.")
+                st.warning("⚠️ SKU no hallado en Matriz Logística. Usando costo de envío estándar.")
                 costo_env_tot_default = 39090.0
                 cant_cajas_mat = 1
                 peso_unit = 10.0
             else:
-                st.success(f"📦 Flete MeLi (ME2): **${costo_env_tot:,.2f}** total ({cant_cajas_mat} bulto/s de {peso_unit:.1f} kg c/u)")
+                st.success(f"📦 Flete MeLi (ME2): **{fm(costo_env_tot)}** total ({cant_cajas_mat} bulto/s de {peso_unit:.1f} kg c/u)")
                 costo_env_tot_default = costo_env_tot
 
         c_p1, c_p2, c_p3 = st.columns(3)
         with c_p1:
-            pvp_sim = st.number_input("Precio de Venta Simulado ($ ARS)", min_value=100.0, value=pvp_default_sugerido, step=500.0)
-            tipo_pub_sim = st.selectbox(
-                "Modalidad de Publicación / Cuotas",
-                list(st.session_state["tasas_cuotas"].keys()),
-                index=0,
-            )
+            pvp_sim = st.number_input("Precio de Venta Simulado ($ ARS)", min_value=100.0, value=float(pvp_default_sugerido), step=500.0)
+            tipo_pub_sim = st.selectbox("Modalidad de Publicación / Cuotas", list(st.session_state["tasas_cuotas"].keys()), index=0)
             info_cuota = st.session_state["tasas_cuotas"][tipo_pub_sim]
             pct_com_sim = (info_cuota["comision_base"] + info_cuota["tasa_finan"]) * 100
         with c_p2:
-            costo_envio_sim = st.number_input("Costo Logística Total ($)", min_value=0.0, value=costo_env_tot_default, step=500.0)
+            costo_envio_sim = st.number_input("Costo Logística Total ($)", min_value=0.0, value=float(costo_env_tot_default), step=500.0)
             pct_descuento_proveedor = st.number_input("Descuento Proveedor al Costo (%)", min_value=0.0, max_value=100.0, value=20.0, step=0.5)
         with c_p3:
             pct_iibb_sim = st.number_input("Ingresos Brutos IIBB (%)", min_value=0.0, max_value=10.0, value=ALICUOTA_IIBB * 100)
-            pct_iva_sim = st.number_input("IVA Oficial (%)", min_value=0.0, max_value=30.0, value=ALICUOTA_IVA * 100)
+            pct_iva_sim = st.number_input(
+                "IVA sobre PVP (%)",
+                min_value=0.0,
+                max_value=30.0,
+                value=round(tasa_iva_sobre_pvp() * 100, 2),
+                help="Con 'PVP incluye IVA' activo: 21/121 = 17,36%. Cambialo en el panel lateral.",
+            )
 
         costo_base_calc = costo_gold_val if found_gold else 104000.0
         costo_con_descuento = costo_base_calc * (1.0 - (pct_descuento_proveedor / 100.0))
-        costo_prod_input = st.number_input("Costo Efectivo del Producto (con desc.)", min_value=0.0, value=costo_con_descuento, step=500.0)
+        costo_prod_input = st.number_input("Costo Efectivo del Producto (con desc.)", min_value=0.0, value=float(costo_con_descuento), step=500.0)
+
+        with st.expander("🔎 Consultar comisión real de MeLi (listing_prices)"):
+            cat_q = st.text_input("ID de categoría (ej: MLA4765)", value="MLA4765", key="cat_comision_real")
+            if st.button("Consultar comisión real", key="btn_comision_real"):
+                filas_com = obtener_comisiones_listing_prices(pvp_sim, cat_q.strip(), st.session_state["access_token"])
+                if filas_com:
+                    st.dataframe(pd.DataFrame(filas_com), hide_index=True, **S_DF)
+                else:
+                    st.warning("No se obtuvo respuesta de listing_prices. Verificá la categoría y el token.")
 
         m_com = pvp_sim * (pct_com_sim / 100.0)
         m_iibb = pvp_sim * (pct_iibb_sim / 100.0)
@@ -2122,7 +2087,7 @@ if tab_activa == 0:
                 f"""
                 <div class="kpi-card">
                     <div class="kpi-label">Precio de Venta (PVP)</div>
-                    <div class="kpi-value" style="color: #0284c7;">${pvp_sim:,.2f}</div>
+                    <div class="kpi-value" style="color: #0284c7;">{fm(pvp_sim)}</div>
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -2132,7 +2097,7 @@ if tab_activa == 0:
                 f"""
                 <div class="kpi-card">
                     <div class="kpi-label">Deducciones (Comisión + Taxes + Flete)</div>
-                    <div class="kpi-value" style="color: #e11d48;">${total_deducciones:,.2f}</div>
+                    <div class="kpi-value" style="color: #e11d48;">{fm(total_deducciones)}</div>
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -2142,7 +2107,7 @@ if tab_activa == 0:
                 f"""
                 <div class="kpi-card">
                     <div class="kpi-label">Neto Libre a Bolsillo</div>
-                    <div class="kpi-value" style="color: {'#059669' if ganancia_neta > 0 else '#dc2626'};">${ganancia_neta:,.2f} ({margen_pct:.1f}%)</div>
+                    <div class="kpi-value" style="color: {'#059669' if ganancia_neta > 0 else '#dc2626'};">{fm(ganancia_neta)} ({margen_pct:.1f}%)</div>
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -2151,12 +2116,12 @@ if tab_activa == 0:
         st.markdown("<div style='margin-top: 10px;'></div>", unsafe_allow_html=True)
         if ganancia_neta > 0:
             st.markdown(
-                f'<div class="card-viable">🟢 <b>OPERACIÓN RENTABLE:</b> Margen neto positivo de <b>${ganancia_neta:,.2f} ({margen_pct:.1f}%)</b> libre a bolsillo.</div>',
+                f'<div class="card-viable">🟢 <b>OPERACIÓN RENTABLE:</b> Margen neto positivo de <b>{fm(ganancia_neta)} ({margen_pct:.1f}%)</b> libre a bolsillo.</div>',
                 unsafe_allow_html=True,
             )
         else:
             st.markdown(
-                f'<div class="card-noviable">🔴 <b>ALERTA ROJA (PÉRDIDA):</b> Esta publicación genera una pérdida neta de <b>${ganancia_neta:,.2f} ({margen_pct:.1f}%)</b>.</div>',
+                f'<div class="card-noviable">🔴 <b>ALERTA ROJA (PÉRDIDA):</b> Esta publicación genera una pérdida neta de <b>{fm(ganancia_neta)} ({margen_pct:.1f}%)</b>.</div>',
                 unsafe_allow_html=True,
             )
 
@@ -2169,30 +2134,15 @@ if tab_activa == 0:
 
         df_desglose = pd.DataFrame(
             [
-                {
-                    "Concepto": "Precio de Venta Simulado (PVP)",
-                    "Monto ($)": pvp_sim,
-                    "% sobre PVP": 100.0,
-                    "Detalle / Base de Cálculo": f"Modalidad: {tipo_pub_sim}",
-                },
+                {"Concepto": "Precio de Venta Simulado (PVP)", "Monto ($)": pvp_sim, "% sobre PVP": 100.0, "Detalle / Base de Cálculo": f"Modalidad: {tipo_pub_sim}"},
                 {
                     "Concepto": "Comisión Mercado Libre",
                     "Monto ($)": -m_com,
                     "% sobre PVP": -pct_com_sim,
                     "Detalle / Base de Cálculo": f"{pct_com_sim:.1f}% sobre PVP (Base {info_cuota['comision_base']*100:.1f}% + Finan {info_cuota['tasa_finan']*100:.1f}%)",
                 },
-                {
-                    "Concepto": "Ingresos Brutos (IIBB)",
-                    "Monto ($)": -m_iibb,
-                    "% sobre PVP": -pct_iibb_sim,
-                    "Detalle / Base de Cálculo": f"{pct_iibb_sim:.2f}% sobre PVP",
-                },
-                {
-                    "Concepto": "IVA Oficial",
-                    "Monto ($)": -m_iva,
-                    "% sobre PVP": -pct_iva_sim,
-                    "Detalle / Base de Cálculo": f"{pct_iva_sim:.1f}% sobre PVP",
-                },
+                {"Concepto": "Ingresos Brutos (IIBB)", "Monto ($)": -m_iibb, "% sobre PVP": -pct_iibb_sim, "Detalle / Base de Cálculo": f"{pct_iibb_sim:.2f}% sobre PVP"},
+                {"Concepto": "IVA (débito fiscal)", "Monto ($)": -m_iva, "% sobre PVP": -pct_iva_sim, "Detalle / Base de Cálculo": f"{pct_iva_sim:.2f}% sobre PVP"},
                 {
                     "Concepto": "Logística / Envío Total",
                     "Monto ($)": -costo_envio_sim,
@@ -2211,23 +2161,18 @@ if tab_activa == 0:
                     "% sobre PVP": -pct_prod,
                     "Detalle / Base de Cálculo": f"Base ${costo_base_calc:,.2f} con {pct_descuento_proveedor:.1f}% desc. (Ahorro: ${descuento_ahorro:,.2f})",
                 },
-                {
-                    "Concepto": "Resultado Neto Libre a Bolsillo",
-                    "Monto ($)": ganancia_neta,
-                    "% sobre PVP": margen_pct,
-                    "Detalle / Base de Cálculo": "PVP - Deducciones - Costo Efectivo del Producto",
-                },
+                {"Concepto": "Resultado Neto Libre a Bolsillo", "Monto ($)": ganancia_neta, "% sobre PVP": margen_pct, "Detalle / Base de Cálculo": "PVP - Deducciones - Costo Efectivo del Producto"},
             ]
         )
 
         st.dataframe(
             df_desglose,
             column_config={
-                "Monto ($)": st.column_config.NumberColumn(format="$%,.2f"),
+                "Monto ($)": st.column_config.NumberColumn(format=FMT_ARS2),
                 "% sobre PVP": st.column_config.NumberColumn(format="%.1f%%"),
             },
-            use_container_width=True,
             hide_index=True,
+            **S_DF,
         )
 
         st.download_button(
@@ -2242,11 +2187,11 @@ if tab_activa == 0:
 # ------------------------------------------------------------------------------
 elif tab_activa == 1:
     st.header("⚡ Monitor de Precios & Control Anti-Pérdida")
-    st.caption("Monitoreo de la competencia en tiempo real con alertas de margen protegido para evitar vender por debajo del costo.")
+    st.caption("Monitoreo de la competencia con alerta de piso rentable para evitar vender por debajo del costo.")
 
     opciones_ean_gold = extraer_opciones_ean_lista_gold()
 
-    def actualizar_desde_selectbox_mon():
+    def actualizar_desde_selectbox_mon() -> None:
         sel = st.session_state.get("select_gold_dropdown_mon", "")
         if sel:
             for lbl, ean_v in opciones_ean_gold:
@@ -2269,9 +2214,9 @@ elif tab_activa == 1:
         query_mon = st.text_input("Buscador EAN / SKU / URL", key="search_query_mon")
     with col_m2:
         st.write("")
-        btn_run_monitor = st.button("⚡ ANALIZAR COMPETENCIA", type="primary", use_container_width=True)
+        btn_run_monitor = st.button("⚡ ANALIZAR COMPETENCIA", type="primary", key="btn_run_monitor", **S_BTN)
 
-    if btn_run_monitor or query_mon:
+    if btn_run_monitor or query_mon.strip():
         found_gold_m, costo_gold_m, desc_m, art_m = buscar_costo_y_titulo_en_lista_gold(query_mon)
         pvp_ref_mon = costo_gold_m * 2.0 if found_gold_m else 208000.0
         found_mat_m, costo_env_m, _, _, _, _, _ = buscar_datos_en_matriz(query_mon, pvp_ref_mon)
@@ -2287,7 +2232,7 @@ elif tab_activa == 1:
         if not found_gold_m:
             st.markdown(f'<div class="badge-missing">❌ El código "{query_mon.strip()}" no está en la Lista Gold.</div><br>', unsafe_allow_html=True)
         else:
-            st.success(f"✅ **Costo Lista Gold Oficial:** **${costo_gold_m:,.2f}** ({desc_m} - {art_m})")
+            st.success(f"✅ **Costo Lista Gold Oficial:** **{fm(costo_gold_m)}** ({desc_m} - {art_m})")
 
         if cat_id_m or title_m:
             st.caption(f"Catálogo detectado: `{cat_id_m or 'S/D'}` — {title_m or desc_m} | Fuente: `{fuente_m}`")
@@ -2295,28 +2240,33 @@ elif tab_activa == 1:
         if items_m:
             df_comp_m = pd.DataFrame(items_m).sort_values(by="price", ascending=True).reset_index(drop=True)
 
-            min_comp_price = df_comp_m.iloc[0]["price"] if not df_comp_m.empty else 0
-            costo_total_operativo = costo_gold_m + costo_env_m + (min_comp_price * 0.20)
+            min_comp_price = float(df_comp_m.iloc[0]["price"]) if not df_comp_m.empty else 0.0
+            com_base = st.session_state["tasas_cuotas"]["1 Pago / Clásica"]["comision_base"]
+            factor_neto = 1.0 - com_base - ALICUOTA_IIBB - tasa_iva_sobre_pvp()
+            piso_rentable = (costo_gold_m + costo_env_m) / factor_neto if (found_gold_m and factor_neto > 0) else 0.0
 
-            if min_comp_price > 0 and min_comp_price < costo_total_operativo:
+            if found_gold_m and min_comp_price > 0 and min_comp_price < piso_rentable:
                 st.markdown(
-                    f'<div class="card-noviable">⚠️ <b>ADVERTENCIA ANTI-PÉRDIDA:</b> El competidor más bajo vende a <b>${min_comp_price:,.2f}</b>. Ese precio está por debajo de tu costo de reposición + comisiones. ¡No igualés ese precio!</div><br>',
+                    f'<div class="card-noviable">⚠️ <b>ADVERTENCIA ANTI-PÉRDIDA:</b> El competidor más bajo vende a <b>{fm(min_comp_price)}</b>, '
+                    f'por debajo de tu piso rentable estimado de <b>{fm(piso_rentable)}</b> (costo + flete + comisión + impuestos). No igualés ese precio.</div><br>',
                     unsafe_allow_html=True,
                 )
+            elif found_gold_m and piso_rentable > 0:
+                st.caption(f"Piso rentable estimado: {fm(piso_rentable)} (costo Gold + flete + comisión + impuestos).")
 
             st.subheader("📊 Competencia Activa Detectada")
             df_comp_m["Cuotas"] = df_comp_m["installments_qty"].apply(
-                lambda x: f"{int(x)} cuotas sin interés" if pd.notna(x) and int(x) > 1 else "1 pago / Sin cuotas"
+                lambda x: "s/d" if pd.isna(x) else (f"{int(x)} cuotas sin interés" if int(x) > 1 else "1 pago / Sin cuotas")
             )
             st.dataframe(
                 df_comp_m[["vendedor_name", "id", "title", "price", "stock", "Cuotas", "permalink"]],
                 column_config={
-                    "price": st.column_config.NumberColumn("Precio ($)", format="$%,.2f"),
+                    "price": st.column_config.NumberColumn("Precio ($)", format=FMT_ARS2),
                     "stock": st.column_config.NumberColumn("Stock Disp.", format="%d"),
                     "permalink": st.column_config.LinkColumn("Enlace MeLi", display_text="Ver 🔗"),
                 },
-                use_container_width=True,
                 hide_index=True,
+                **S_DF,
             )
         else:
             st.info(f"ℹ️ No se encontraron publicaciones activas en Mercado Libre para **{desc_m or query_mon.strip()}**.")
@@ -2327,7 +2277,7 @@ elif tab_activa == 1:
             )
             st.link_button("🌐 Abrir listado directamente en Mercado Libre", url_directa_meli)
             if diag_m:
-                with st.expander("🔍 Diagnóstico de consulta (API / Web)", expanded=True):
+                with st.expander("🔍 Diagnóstico de consulta (API)", expanded=True):
                     for linea_d in diag_m:
                         st.write(f"- {linea_d}")
 
@@ -2336,7 +2286,7 @@ elif tab_activa == 1:
 # ------------------------------------------------------------------------------
 elif tab_activa == 2:
     st.header("📊 Radiografía de Cualquier MLA & Inteligencia de Mercado")
-    st.caption("Pegá cualquier código MLA (ej. MLA1456789012), URL de publicación, catálogo o palabra clave para auditar ventas acumuladas, stock real y competidores directos.")
+    st.caption("Pegá un código MLA, URL de publicación, catálogo o palabra clave para auditar ventas, stock real y competidores directos.")
 
     col_mkt1, col_mkt2 = st.columns([3, 1])
     with col_mkt1:
@@ -2347,10 +2297,10 @@ elif tab_activa == 2:
         )
     with col_mkt2:
         st.write("")
-        btn_auditar_mla = st.button("🔍 AUDITAR MLA / MERCADO", type="primary", use_container_width=True)
+        btn_auditar_mla = st.button("🔍 AUDITAR MLA / MERCADO", type="primary", key="btn_auditar_mla", **S_BTN)
 
     if query_mla_mkt and query_mla_mkt.strip():
-        with st.spinner("Consultando API de Mercado Libre y analizando métricas del ítem y su competencia..."):
+        with st.spinner("Consultando API de Mercado Libre y analizando métricas..."):
             item_foco, items_mercado = analizar_mla_y_mercado(query_mla_mkt.strip(), st.session_state["access_token"])
 
         if item_foco:
@@ -2375,42 +2325,26 @@ elif tab_activa == 2:
             k1, k2, k3, k4 = st.columns(4)
             with k1:
                 st.markdown(
-                    f"""
-                    <div class="kpi-card">
-                        <div class="kpi-label">Precio Actual (PVP)</div>
-                        <div class="kpi-value" style="color: #0284c7;">${item_foco['price']:,.0f}</div>
-                    </div>
-                    """,
+                    f"""<div class="kpi-card"><div class="kpi-label">Precio Actual (PVP)</div>
+                    <div class="kpi-value" style="color: #0284c7;">{fm(item_foco['price'], 0)}</div></div>""",
                     unsafe_allow_html=True,
                 )
             with k2:
                 st.markdown(
-                    f"""
-                    <div class="kpi-card">
-                        <div class="kpi-label">Stock Real Disponible</div>
-                        <div class="kpi-value" style="color: {'#dc2626' if item_foco['stock'] <= 2 else '#059669'};">{item_foco['stock']:,} un.</div>
-                    </div>
-                    """,
+                    f"""<div class="kpi-card"><div class="kpi-label">Stock Real Disponible</div>
+                    <div class="kpi-value" style="color: {'#dc2626' if item_foco['stock'] <= 2 else '#059669'};">{item_foco['stock']:,} un.</div></div>""",
                     unsafe_allow_html=True,
                 )
             with k3:
                 st.markdown(
-                    f"""
-                    <div class="kpi-card">
-                        <div class="kpi-label">Ventas Acumuladas</div>
-                        <div class="kpi-value" style="color: #0f172a;">{item_foco['sold_quantity']:,} un.</div>
-                    </div>
-                    """,
+                    f"""<div class="kpi-card"><div class="kpi-label">Ventas Acumuladas</div>
+                    <div class="kpi-value" style="color: #0f172a;">{item_foco['sold_quantity']:,} un.</div></div>""",
                     unsafe_allow_html=True,
                 )
             with k4:
                 st.markdown(
-                    f"""
-                    <div class="kpi-card">
-                        <div class="kpi-label">Facturación Histórica Est.</div>
-                        <div class="kpi-value" style="color: #059669;">${fact_item_foco:,.0f}</div>
-                    </div>
-                    """,
+                    f"""<div class="kpi-card"><div class="kpi-label">Facturación Histórica Est.</div>
+                    <div class="kpi-value" style="color: #059669;">{fm(fact_item_foco, 0)}</div></div>""",
                     unsafe_allow_html=True,
                 )
 
@@ -2428,23 +2362,19 @@ elif tab_activa == 2:
                 st.markdown(
                     f"""
                     <div class="warning-stock">
-                        🚨 <b>OPORTUNIDAD POR QUIEBRE DE STOCK:</b> Hay <b>{len(quiebres)} competidores directos</b> en este segmento con stock crítico ($\le 2$ unidades disponibles).
+                        🚨 <b>OPORTUNIDAD POR QUIEBRE DE STOCK:</b> Hay <b>{len(quiebres)} competidores directos</b> en este segmento con stock crítico (2 unidades o menos).
                     </div><br>
                     """,
                     unsafe_allow_html=True,
                 )
 
-            precio_prom_seg = df_mkt["price"].mean()
-            stock_tot_seg = df_mkt["stock"].sum()
-            ventas_tot_seg = df_mkt["sold_quantity"].sum()
-
             s1, s2, s3 = st.columns(3)
             with s1:
-                st.metric("Precio Promedio del Segmento", f"${precio_prom_seg:,.0f}")
+                st.metric("Precio Promedio del Segmento", f"${df_mkt['price'].mean():,.0f}")
             with s2:
-                st.metric("Stock Total en Competencia", f"{stock_tot_seg:,} un.")
+                st.metric("Stock Total en Competencia", f"{int(df_mkt['stock'].sum()):,} un.")
             with s3:
-                st.metric("Ventas Acumuladas del Nicho", f"{ventas_tot_seg:,} un.")
+                st.metric("Ventas Acumuladas del Nicho", f"{int(df_mkt['sold_quantity'].sum()):,} un.")
 
             st.subheader("🏆 Ranking de Competidores en el Mismo Nicho / Catálogo")
             df_ranking = df_mkt.sort_values(by=["sold_quantity", "price"], ascending=[False, True]).reset_index(drop=True)
@@ -2456,16 +2386,16 @@ elif tab_activa == 2:
                     "id": "ID MLA",
                     "vendedor_name": "Vendedor",
                     "title": "Publicación",
-                    "price": st.column_config.NumberColumn("Precio ($)", format="$%,.0f"),
+                    "price": st.column_config.NumberColumn("Precio ($)", format=FMT_ARS0),
                     "stock": st.column_config.NumberColumn("Stock Real", format="%d"),
                     "sold_quantity": st.column_config.NumberColumn("Ventas Acum.", format="%d"),
-                    "facturacion_estimada": st.column_config.NumberColumn("Facturación Est. ($)", format="$%,.0f"),
+                    "facturacion_estimada": st.column_config.NumberColumn("Facturación Est. ($)", format=FMT_ARS0),
                     "permalink": st.column_config.LinkColumn("Enlace", display_text="Ver 🔗"),
                 },
-                use_container_width=True,
+                **S_DF,
             )
         elif not item_foco:
-            st.error("❌ No se pudo encontrar información para el código o término ingresado. Verificá que el código MLA sea correcto (ej: `MLA1456789012`) o que tengas un Access Token activo.")
+            st.error("❌ No se pudo encontrar información para el código o término ingresado. Verificá el código MLA o que tengas un Access Token activo (barra lateral).")
 
 # ------------------------------------------------------------------------------
 # SECCIÓN 3: MATRIZ DE ARTÍCULOS & COSTOS LOGÍSTICOS
@@ -2477,23 +2407,24 @@ elif tab_activa == 3:
     matriz_actual = cargar_matriz_articulos_oficial()
     if matriz_actual is not None:
         st.success(f"✅ Matriz Logística cargada activamente ({len(matriz_actual)} artículos registrados).")
-        st.dataframe(matriz_actual, use_container_width=True)
+        st.caption("La columna 'Costo_Logistico_Estimado' usa un PVP de referencia de $208.000; el flete exacto se calcula con el PVP de cada simulación.")
+        st.dataframe(matriz_actual, **S_DF)
     else:
-        st.info("ℹ️ No hay matriz personalizada cargada. Podés cargar tu archivo Excel desde el 'Centro Unificado de Cargas' en el panel lateral.")
+        st.info("ℹ️ No hay matriz cargada. Podés cargar tu archivo Excel desde el 'Centro Unificado de Cargas' en el panel lateral.")
 
 # ------------------------------------------------------------------------------
 # SECCIÓN 4: ASISTENTE IA (PREGUNTAS & RECLAMOS)
 # ------------------------------------------------------------------------------
 elif tab_activa == 4:
     st.header("🤖 Asistente IA para Gestión de Preguntas & Reclamos")
-    st.caption("Generación automática de respuestas optimizadas para posventa y atención al cliente.")
+    st.caption("Respuestas modelo para posventa y atención al cliente (plantilla fija, no usa un modelo de IA).")
 
     pregunta_user = st.text_input("Simular consulta de cliente (Ej: '¿Hacen envíos a Córdoba y cuánto pesa la caja?')")
     if pregunta_user:
         st.markdown(
-            f"""
+            """
             <div class="ai-bubble">
-                <b>💡 Respuesta Sugerida por la IA:</b><br><br>
+                <b>💡 Respuesta Sugerida:</b><br><br>
                 ¡Hola! Gracias por tu interés en nuestros productos. Hacemos envíos a todo el país mediante Mercado Envíos.<br>
                 Te recordamos que los productos de múltiples bultos se embalan y despachan con protección reforzada para garantizar que lleguen en perfecto estado.<br>
                 ¿Te podemos ayudar con las medidas o el armado de algún modelo en particular?
@@ -2507,11 +2438,29 @@ elif tab_activa == 4:
 # ------------------------------------------------------------------------------
 elif tab_activa == 5:
     st.header("🚀 Publicador a Catálogo Definitivo (Extractor Total + Auditor de Margen)")
-    st.caption("Cloná cualquier publicación por MLA / MLAU / URL / EAN (esté o no en Lista Gold) y verificá tu margen real antes de publicar.")
+    st.caption("Cloná una publicación por MLA / MLAU / URL / EAN (esté o no en Lista Gold) y verificá tu margen real antes de publicar.")
+
+    # Valores iniciales para que los widgets existan aunque todavía no se haya extraído nada
+    for _k, _v in {
+        "pub_family_name_dyn": "",
+        "pub_cat_id_dyn": "MLA4765",
+        "pub_catalog_id_dyn": "",
+        "pub_brand_dyn": "",
+        "pub_model_dyn": "",
+        "pub_pvp_dyn": 0.0,
+        "pub_altura_dyn": "",
+        "pub_ancho_dyn": "",
+        "pub_prof_dyn": "",
+        "pub_peso_dyn": "",
+        "pub_desc_dyn": "",
+        "pub_video_dyn": "",
+        "pub_costo_base_input": 0.0,
+    }.items():
+        st.session_state.setdefault(_k, _v)
 
     opciones_ean_gold_pub = extraer_opciones_ean_lista_gold()
 
-    def actualizar_desde_selectbox_pub():
+    def actualizar_desde_selectbox_pub() -> None:
         sel = st.session_state.get("select_gold_dropdown_pub", "")
         if sel:
             for lbl, ean_v in opciones_ean_gold_pub:
@@ -2534,28 +2483,29 @@ elif tab_activa == 5:
         query_builder = st.text_input("Código MLA / MLAU / URL de Publicación / EAN o SKU para Extraer Datos", key="q_builder")
     with c_b2:
         st.write("")
-        btn_armar_ficha = st.button("⚡ EXTRAER Y CARGAR", type="primary", use_container_width=True)
+        btn_armar_ficha = st.button("⚡ EXTRAER Y CARGAR", type="primary", key="btn_armar_ficha", **S_BTN)
 
-    clave_actual = f"{query_builder.strip()}_{st.session_state['access_token'][:10]}"
-    if btn_armar_ficha or st.session_state.get("ultima_clave_extraida") != clave_actual:
-        with st.spinner("Clonando datos, fotos y especificaciones de la publicación..."):
-            datos_extraidos = extraer_ficha_completa_meli(query_builder, st.session_state["access_token"])
-            st.session_state["datos_ficha_cache"] = datos_extraidos
-            st.session_state["ultima_clave_extraida"] = clave_actual
-
-            st.session_state["pub_family_name_dyn"] = datos_extraidos.get("family_name", "")
-            st.session_state["pub_cat_id_dyn"] = datos_extraidos.get("cat_meli_id", "MLA4765")
-            st.session_state["pub_catalog_id_dyn"] = datos_extraidos.get("cat_product_id", "")
-            st.session_state["pub_brand_dyn"] = datos_extraidos.get("marca", "")
-            st.session_state["pub_model_dyn"] = datos_extraidos.get("modelo", "")
-            st.session_state["pub_pvp_dyn"] = float(datos_extraidos.get("pvp_sugerido", 0.0))
-            st.session_state["pub_altura_dyn"] = datos_extraidos.get("alto", "")
-            st.session_state["pub_ancho_dyn"] = datos_extraidos.get("ancho", "")
-            st.session_state["pub_prof_dyn"] = datos_extraidos.get("prof", "")
-            st.session_state["pub_peso_dyn"] = datos_extraidos.get("peso", "")
-            st.session_state["pub_desc_dyn"] = datos_extraidos.get("descripcion", "")
-            st.session_state["pub_video_dyn"] = datos_extraidos.get("video_id", "")
-            st.session_state["pub_costo_base_input"] = float(datos_extraidos["costo_gold"]) if datos_extraidos.get("found_gold") else 0.0
+    # FIX v197: solo se extrae al apretar el botón (antes se re-extraía solo y pisaba tus ediciones manuales)
+    if btn_armar_ficha:
+        if not query_builder.strip():
+            st.warning("Ingresá un código, URL, EAN o SKU para extraer.")
+        else:
+            with st.spinner("Clonando datos, fotos y especificaciones de la publicación..."):
+                datos_extraidos = extraer_ficha_completa_meli(query_builder, st.session_state["access_token"])
+                st.session_state["datos_ficha_cache"] = datos_extraidos
+                st.session_state["pub_family_name_dyn"] = datos_extraidos.get("family_name", "")
+                st.session_state["pub_cat_id_dyn"] = datos_extraidos.get("cat_meli_id", "MLA4765")
+                st.session_state["pub_catalog_id_dyn"] = datos_extraidos.get("cat_product_id", "")
+                st.session_state["pub_brand_dyn"] = datos_extraidos.get("marca", "")
+                st.session_state["pub_model_dyn"] = datos_extraidos.get("modelo", "")
+                st.session_state["pub_pvp_dyn"] = float(datos_extraidos.get("pvp_sugerido", 0.0))
+                st.session_state["pub_altura_dyn"] = datos_extraidos.get("alto", "")
+                st.session_state["pub_ancho_dyn"] = datos_extraidos.get("ancho", "")
+                st.session_state["pub_prof_dyn"] = datos_extraidos.get("prof", "")
+                st.session_state["pub_peso_dyn"] = datos_extraidos.get("peso", "")
+                st.session_state["pub_desc_dyn"] = datos_extraidos.get("descripcion", "")
+                st.session_state["pub_video_dyn"] = datos_extraidos.get("video_id", "")
+                st.session_state["pub_costo_base_input"] = float(datos_extraidos["costo_gold"]) if datos_extraidos.get("found_gold") else 0.0
 
     datos = st.session_state.get("datos_ficha_cache", {})
     urls_fotos_extraidas = datos.get("fotos", [])
@@ -2565,71 +2515,46 @@ elif tab_activa == 5:
     st.markdown("<hr style='margin: 10px 0;'>", unsafe_allow_html=True)
     if datos.get("exito_externo"):
         st.success(
-            f"🌐 **Extracción Exitosa:** `{datos.get('family_name')}` | Catálogo: **`{datos.get('cat_product_id') or 'Sin ID Catálogo'}`** | Fotos: **{len(urls_fotos_extraidas)}** | **{etiqueta_precio_origen}: ${datos.get('pvp_sugerido', 0):,.2f}**"
+            f"🌐 **Extracción Exitosa:** `{datos.get('family_name')}` | Catálogo: **`{datos.get('cat_product_id') or 'Sin ID Catálogo'}`** | "
+            f"Fotos: **{len(urls_fotos_extraidas)}** | **{etiqueta_precio_origen}: {fm(datos.get('pvp_sugerido', 0))}**"
         )
     elif datos.get("found_gold"):
-        st.success(f"🎯 **Datos Sincronizados (Lista Gold):** `{datos.get('desc_gold')}` | Costo: **${datos.get('costo_gold', 0):,.2f}**")
-    else:
+        st.success(f"🎯 **Datos Sincronizados (Lista Gold):** `{datos.get('desc_gold')}` | Costo: **{fm(datos.get('costo_gold', 0))}**")
+    elif datos:
         msg_err = f" ({datos.get('error_api')})" if datos.get("error_api") else ""
-        st.warning(f"⚠️ No se obtuvo respuesta directa para `{query_builder}`{msg_err}. Verificá el link/código o completá los campos manualmente.")
+        st.warning(f"⚠️ No se obtuvo respuesta directa para `{query_builder}`{msg_err}. Verificá el link/código y el token, o completá los campos manualmente.")
+    else:
+        st.info("ℹ️ Ingresá un código y apretá **EXTRAER Y CARGAR**, o completá los campos manualmente.")
 
     st.subheader("📦 Datos de Logística & Embalaje de la Caja")
     p_col1, p_col2, p_col3, p_col4 = st.columns(4)
-    with p_col1:
-        st.markdown(
-            f"""
-            <div class="kpi-card">
-                <div class="kpi-label">Ancho de Caja</div>
-                <div class="kpi-value" style="font-size: 18px; color: #0284c7;">{st.session_state.get('pub_ancho_dyn') or 'Sin dato'}</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-    with p_col2:
-        st.markdown(
-            f"""
-            <div class="kpi-card">
-                <div class="kpi-label">Alto de Caja</div>
-                <div class="kpi-value" style="font-size: 18px; color: #0284c7;">{st.session_state.get('pub_altura_dyn') or 'Sin dato'}</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-    with p_col3:
-        st.markdown(
-            f"""
-            <div class="kpi-card">
-                <div class="kpi-label">Profundidad Caja</div>
-                <div class="kpi-value" style="font-size: 18px; color: #0284c7;">{st.session_state.get('pub_prof_dyn') or 'Sin dato'}</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-    with p_col4:
-        st.markdown(
-            f"""
-            <div class="kpi-card">
-                <div class="kpi-label">Peso Embalado</div>
-                <div class="kpi-value" style="font-size: 18px; color: #059669;">{st.session_state.get('pub_peso_dyn') or 'Sin dato'}</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+    for col_obj, etiqueta, clave, color in [
+        (p_col1, "Ancho de Caja", "pub_ancho_dyn", "#0284c7"),
+        (p_col2, "Alto de Caja", "pub_altura_dyn", "#0284c7"),
+        (p_col3, "Profundidad Caja", "pub_prof_dyn", "#0284c7"),
+        (p_col4, "Peso Embalado", "pub_peso_dyn", "#059669"),
+    ]:
+        with col_obj:
+            st.markdown(
+                f"""<div class="kpi-card"><div class="kpi-label">{etiqueta}</div>
+                <div class="kpi-value" style="font-size: 18px; color: {color};">{st.session_state.get(clave) or 'Sin dato'}</div></div>""",
+                unsafe_allow_html=True,
+            )
 
     if urls_fotos_extraidas or video_id_extraido:
         st.markdown("<hr style='margin: 10px 0;'>", unsafe_allow_html=True)
         st.subheader("🖼️ Multimedia Clonada de la Publicación")
         if urls_fotos_extraidas:
-            st.caption(f"Se extrajeron {len(urls_fotos_extraidas)} imágenes en alta resolución.")
+            st.caption(f"Se extrajeron {len(urls_fotos_extraidas)} imágenes.")
             cols_imgs = st.columns(min(len(urls_fotos_extraidas), 5))
             for idx_img, img_u in enumerate(urls_fotos_extraidas[:5]):
                 with cols_imgs[idx_img]:
-                    st.image(img_u, caption=f"Foto {idx_img+1}", use_container_width=True)
+                    st.image(img_u, caption=f"Foto {idx_img+1}", **S_IMG)
             if len(urls_fotos_extraidas) > 5:
                 cols_imgs2 = st.columns(min(len(urls_fotos_extraidas) - 5, 5))
                 for idx_img, img_u in enumerate(urls_fotos_extraidas[5:10]):
                     with cols_imgs2[idx_img]:
-                        st.image(img_u, caption=f"Foto {idx_img+6}", use_container_width=True)
+                        st.image(img_u, caption=f"Foto {idx_img+6}", **S_IMG)
         if video_id_extraido:
             st.info(f"🎬 **Video de YouTube detectado y vinculado:** `https://www.youtube.com/watch?v={video_id_extraido}`")
 
@@ -2639,7 +2564,7 @@ elif tab_activa == 5:
     with f_col1:
         pub_family_name = st.text_input("🏷️ Nombre de Familia / Título (máx 60 car.)", max_chars=60, key="pub_family_name_dyn")
 
-        cat_actual_code = st.session_state.get("pub_cat_id_dyn", "MLA4765").strip()
+        cat_actual_code = str(st.session_state.get("pub_cat_id_dyn", "MLA4765")).strip()
         nombre_cat_actual = obtener_nombre_categoria_meli(cat_actual_code)
         st.markdown(f"📂 **Categoría Actual:** <span style='color: #0284c7; font-weight: 700;'>{nombre_cat_actual}</span>", unsafe_allow_html=True)
 
@@ -2672,8 +2597,8 @@ elif tab_activa == 5:
 
     with f_col2:
         pub_model = st.text_input("📌 Modelo (MODEL)", key="pub_model_dyn")
-        pub_pvp = st.number_input(f"💲 Precio de Venta ($ ARS) — [{etiqueta_precio_origen}]", step=500.0, key="pub_pvp_dyn")
-        pub_stock_qty = st.number_input("📊 Stock Disponible", value=10, step=1, key="pub_stock_dyn")
+        pub_pvp = st.number_input(f"💲 Precio de Venta ($ ARS) — [{etiqueta_precio_origen}]", min_value=0.0, step=500.0, key="pub_pvp_dyn")
+        pub_stock_qty = st.number_input("📊 Stock Disponible", min_value=0, value=10, step=1, key="pub_stock_dyn")
         pub_type = st.selectbox("💳 Tipo de Publicación", list(st.session_state["tasas_cuotas"].keys()), index=0, key="pub_type_dyn")
 
         c_dim1, c_dim2 = st.columns(2)
@@ -2685,6 +2610,12 @@ elif tab_activa == 5:
             pub_peso_embalado = st.text_input("Peso Paquete / Caja", key="pub_peso_dyn")
 
         pub_ensamblado = st.selectbox("Requiere ensamblado", ["Sí", "No"], index=0, key="pub_ensamblado_dyn")
+        pub_usa_family = st.checkbox(
+            "Usar family_name en lugar de title (categorías con 'User Products')",
+            value=False,
+            key="pub_usa_family_dyn",
+            help="Si MeLi rechaza el título al publicar, activá esta opción. Con Catalog Product ID se usa family_name siempre.",
+        )
 
     st.markdown("<hr style='margin: 10px 0;'>", unsafe_allow_html=True)
     st.subheader("💡 Auditoría de Margen en Vivo (Decisión de Publicación)")
@@ -2711,10 +2642,11 @@ elif tab_activa == 5:
 
     info_tasa = st.session_state["tasas_cuotas"][pub_type]
     comision_pct = info_tasa["comision_base"] + info_tasa["tasa_finan"]
+    iva_pct_efectivo = tasa_iva_sobre_pvp()
 
     m_comision = pub_pvp * comision_pct
     m_iibb = pub_pvp * ALICUOTA_IIBB
-    m_iva = pub_pvp * ALICUOTA_IVA
+    m_iva = pub_pvp * iva_pct_efectivo
     total_impuestos_deducciones = m_comision + m_iibb + m_iva + costo_envio_auto
 
     ganancia_neta_pub = pub_pvp - total_impuestos_deducciones - costo_producto_manual
@@ -2726,7 +2658,7 @@ elif tab_activa == 5:
             f"""
             <div class="kpi-card">
                 <div class="kpi-label">Envío Calculado (Embalaje)</div>
-                <div class="kpi-value" style="color: #0284c7; font-size: 18px;">${costo_envio_auto:,.2f}</div>
+                <div class="kpi-value" style="color: #0284c7; font-size: 18px;">{fm(costo_envio_auto)}</div>
                 <div style="font-size: 10px; color: #64748b; margin-top: 1px;">{detalle_flete_txt}</div>
             </div>
             """,
@@ -2737,8 +2669,8 @@ elif tab_activa == 5:
             f"""
             <div class="kpi-card">
                 <div class="kpi-label">Deducciones Totales (Comis. + Taxes + Flete)</div>
-                <div class="kpi-value" style="color: #e11d48; font-size: 18px;">${total_impuestos_deducciones:,.2f}</div>
-                <div style="font-size: 10px; color: #64748b; margin-top: 1px;">Comis. {comision_pct*100:.1f}% + Impuestos 24.5% + Envío</div>
+                <div class="kpi-value" style="color: #e11d48; font-size: 18px;">{fm(total_impuestos_deducciones)}</div>
+                <div style="font-size: 10px; color: #64748b; margin-top: 1px;">Comis. {comision_pct*100:.1f}% + IIBB {ALICUOTA_IIBB*100:.1f}% + IVA {iva_pct_efectivo*100:.1f}% + Envío</div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -2748,8 +2680,8 @@ elif tab_activa == 5:
             f"""
             <div class="kpi-card">
                 <div class="kpi-label">Neto Libre a Bolsillo</div>
-                <div class="kpi-value" style="color: {'#059669' if ganancia_neta_pub > 0 else '#dc2626'}; font-size: 18px;">${ganancia_neta_pub:,.2f} ({margen_neto_pct:.1f}%)</div>
-                <div style="font-size: 10px; color: #64748b; margin-top: 1px;">PVP ${pub_pvp:,.0f} - Deducciones - Costo</div>
+                <div class="kpi-value" style="color: {'#059669' if ganancia_neta_pub > 0 else '#dc2626'}; font-size: 18px;">{fm(ganancia_neta_pub)} ({margen_neto_pct:.1f}%)</div>
+                <div style="font-size: 10px; color: #64748b; margin-top: 1px;">PVP {fm(pub_pvp, 0)} - Deducciones - Costo</div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -2760,22 +2692,14 @@ elif tab_activa == 5:
         st.info("ℹ️ **Ingresá el Costo del Producto ($ ARS)** arriba para verificar al instante si la publicación da positiva o negativa en margen.")
     elif ganancia_neta_pub > 0:
         st.markdown(
-            f"""
-            <div class="card-viable">
-                🟢 <b>PUBLICACIÓN POSITIVA EN MARGEN (RENTABLE):</b><br>
-                Deja una ganancia neta de <b>${ganancia_neta_pub:,.2f} ({margen_neto_pct:.1f}%)</b> libre a bolsillo. ¡Aprobada para subir!
-            </div>
-            """,
+            f"""<div class="card-viable">🟢 <b>PUBLICACIÓN POSITIVA EN MARGEN (RENTABLE):</b><br>
+            Deja una ganancia neta de <b>{fm(ganancia_neta_pub)} ({margen_neto_pct:.1f}%)</b> libre a bolsillo.</div>""",
             unsafe_allow_html=True,
         )
     else:
         st.markdown(
-            f"""
-            <div class="card-noviable">
-                🔴 <b>PUBLICACIÓN NEGATIVA EN MARGEN (PÉRDIDA):</b><br>
-                Genera una pérdida neta de <b>${ganancia_neta_pub:,.2f} ({margen_neto_pct:.1f}%)</b>. No conviene publicarla a este precio/costo.
-            </div>
-            """,
+            f"""<div class="card-noviable">🔴 <b>PUBLICACIÓN NEGATIVA EN MARGEN (PÉRDIDA):</b><br>
+            Genera una pérdida neta de <b>{fm(ganancia_neta_pub)} ({margen_neto_pct:.1f}%)</b>. No conviene publicarla a este precio/costo.</div>""",
             unsafe_allow_html=True,
         )
 
@@ -2783,11 +2707,18 @@ elif tab_activa == 5:
     pub_descripcion = st.text_area("📝 Descripción de la Publicación (Clonada o Editable)", height=120, key="pub_desc_dyn")
 
     st.markdown("<div style='margin-top: 8px;'></div>", unsafe_allow_html=True)
-    if st.button("🚀 PUBLICAR EN MERCADO LIBRE", type="primary", use_container_width=True):
-        if not st.session_state["access_token"]:
+    confirmar_pub = st.checkbox("✅ Revisé los datos y confirmo que quiero publicar en Mercado Libre", key="chk_confirmar_pub")
+    if st.button("🚀 PUBLICAR EN MERCADO LIBRE", type="primary", key="btn_publicar", **S_BTN):
+        if not confirmar_pub:
+            st.error("❌ Marcá la casilla de confirmación antes de publicar.")
+        elif not st.session_state["access_token"]:
             st.error("❌ Se requiere un Access Token activo en la barra lateral para publicar.")
-        elif not pub_cat_id.strip():
+        elif not str(pub_cat_id).strip():
             st.error("❌ Se requiere un ID de Categoría válido.")
+        elif not str(pub_family_name).strip():
+            st.error("❌ Se requiere un título / nombre de familia.")
+        elif pub_pvp <= 0:
+            st.error("❌ El precio de venta debe ser mayor a cero.")
         else:
             access_token_clean = st.session_state["access_token"].strip()
             pictures_payload: List[Dict[str, str]] = []
@@ -2796,11 +2727,9 @@ elif tab_activa == 5:
                 with st.spinner(f"Subiendo {min(len(archivos_imagenes_subidos), 10)} imágenes propias a Mercado Libre..."):
                     for img_file in archivos_imagenes_subidos[:10]:
                         try:
-                            url_upload = "https://api.mercadolibre.com/pictures/items/upload"
                             headers_img = {"Authorization": f"Bearer {access_token_clean}"}
                             files_data = {"file": (img_file.name, img_file.getvalue(), img_file.type)}
-
-                            res_img = requests.post(url_upload, headers=headers_img, files=files_data, timeout=15)
+                            res_img = requests.post("https://api.mercadolibre.com/pictures/items/upload", headers=headers_img, files=files_data, timeout=15)
                             if res_img.status_code in [200, 201]:
                                 pic_id = res_img.json().get("id")
                                 if pic_id:
@@ -2812,95 +2741,90 @@ elif tab_activa == 5:
                 pictures_payload = [{"source": u} for u in urls_fotos_extraidas[:10]]
 
             if not pictures_payload:
-                pictures_payload = [{"source": "https://http2.mlstatic.com/D_NQ_NP_918505-MLA46554522436_062021-O.jpg"}]
-
-            tipo_list_clean = "gold_special" if "Clásica" in pub_type else "gold_pro"
-
-            payload_post: Dict[str, Any] = {
-                "category_id": pub_cat_id.strip(),
-                "price": float(pub_pvp),
-                "currency_id": "ARS",
-                "available_quantity": int(pub_stock_qty),
-                "buying_mode": "buy_it_now",
-                "listing_type_id": tipo_list_clean,
-                "condition": "new",
-                "channels": ["marketplace"],
-                "pictures": pictures_payload,
-                "sale_terms": [{"id": "WARRANTY_TIME", "value_name": "90 días"}],
-                "shipping": {
-                    "mode": "me2",
-                    "local_pick_up": False,
-                    "free_shipping": False,
-                },
-                "attributes": [
-                    {"id": "BRAND", "value_name": pub_brand.strip() or "Genérica"},
-                    {"id": "MODEL", "value_name": pub_model.strip() or "Standard"},
-                    {"id": "REQUIRES_ASSEMBLY", "value_name": pub_ensamblado.strip()},
-                    {"id": "INCLUDES_ASSEMBLY_MANUAL", "value_name": "Sí"},
-                ],
-            }
-
-            if pub_catalog_id.strip():
-                payload_post["catalog_product_id"] = pub_catalog_id.strip()
-                payload_post["family_name"] = pub_family_name.strip()
+                st.error("❌ No hay fotos para publicar. Subí tus propias imágenes o extraé una publicación con fotos.")
             else:
-                payload_post["title"] = pub_family_name.strip()
+                tipo_list_clean = "gold_special" if "Clásica" in pub_type else "gold_pro"
 
-            if pub_altura.strip():
-                payload_post["attributes"].append({"id": "HEIGHT", "value_name": pub_altura.strip()})
-            if pub_ancho.strip():
-                payload_post["attributes"].append({"id": "WIDTH", "value_name": pub_ancho.strip()})
-            if pub_prof.strip():
-                payload_post["attributes"].append({"id": "DEPTH", "value_name": pub_prof.strip()})
+                payload_post: Dict[str, Any] = {
+                    "category_id": str(pub_cat_id).strip(),
+                    "price": float(pub_pvp),
+                    "currency_id": "ARS",
+                    "available_quantity": int(pub_stock_qty),
+                    "buying_mode": "buy_it_now",
+                    "listing_type_id": tipo_list_clean,
+                    "condition": "new",
+                    "channels": ["marketplace"],
+                    "pictures": pictures_payload,
+                    "sale_terms": [{"id": "WARRANTY_TIME", "value_name": "90 días"}],
+                    "shipping": {"mode": "me2", "local_pick_up": False, "free_shipping": False},
+                    "attributes": [
+                        {"id": "BRAND", "value_name": str(pub_brand).strip() or "Genérica"},
+                        {"id": "MODEL", "value_name": str(pub_model).strip() or "Standard"},
+                        {"id": "REQUIRES_ASSEMBLY", "value_name": pub_ensamblado.strip()},
+                        {"id": "INCLUDES_ASSEMBLY_MANUAL", "value_name": "Sí"},
+                    ],
+                }
 
-            if pub_video_id.strip():
-                payload_post["video_id"] = pub_video_id.strip()
+                if str(pub_catalog_id).strip():
+                    payload_post["catalog_product_id"] = str(pub_catalog_id).strip()
+                    payload_post["catalog_listing"] = True
+                    payload_post["family_name"] = str(pub_family_name).strip()
+                elif pub_usa_family:
+                    payload_post["family_name"] = str(pub_family_name).strip()
+                else:
+                    payload_post["title"] = str(pub_family_name).strip()
 
-            headers_post = {
-                "Authorization": f"Bearer {access_token_clean}",
-                "Content-Type": "application/json",
-            }
+                if str(pub_altura).strip():
+                    payload_post["attributes"].append({"id": "HEIGHT", "value_name": str(pub_altura).strip()})
+                if str(pub_ancho).strip():
+                    payload_post["attributes"].append({"id": "WIDTH", "value_name": str(pub_ancho).strip()})
+                if str(pub_prof).strip():
+                    payload_post["attributes"].append({"id": "DEPTH", "value_name": str(pub_prof).strip()})
+                if str(pub_video_id).strip():
+                    payload_post["video_id"] = str(pub_video_id).strip()
 
-            try:
-                with st.spinner("Enviando publicación a Mercado Libre..."):
-                    res_api = requests.post("https://api.mercadolibre.com/items", json=payload_post, headers=headers_post, timeout=12)
-                    if res_api.status_code in [200, 201]:
-                        data_created = res_api.json()
-                        item_id = data_created.get("id")
-                        permalink = data_created.get("permalink")
+                headers_post = {"Authorization": f"Bearer {access_token_clean}", "Content-Type": "application/json"}
 
-                        if item_id and pub_descripcion.strip():
-                            try:
-                                requests.post(
-                                    f"https://api.mercadolibre.com/items/{item_id}/description",
-                                    json={"plain_text": pub_descripcion.strip()},
-                                    headers=headers_post,
-                                    timeout=8,
-                                )
-                            except Exception:
-                                pass
+                try:
+                    with st.spinner("Enviando publicación a Mercado Libre..."):
+                        res_api = requests.post("https://api.mercadolibre.com/items", json=payload_post, headers=headers_post, timeout=12)
+                        if res_api.status_code in [200, 201]:
+                            data_created = res_api.json()
+                            item_id = data_created.get("id")
+                            permalink = data_created.get("permalink")
 
-                        st.success(f"🎉 ¡Publicación exitosa! ID Item: **{item_id}**")
-                        if permalink:
-                            st.markdown(f"🔗 [Ver Publicación en Mercado Libre]({permalink})")
-                    else:
-                        err_resp = res_api.json() if res_api.content else {}
-                        st.error(f"Error API MeLi ({res_api.status_code}): {err_resp.get('message', res_api.text)}")
-                        if "cause" in err_resp:
-                            st.write("📋 Detalle técnico retornado por la API:", err_resp.get("cause"))
-            except Exception as e:
-                st.error(f"Error de conexión: {e}")
+                            if item_id and str(pub_descripcion).strip():
+                                try:
+                                    requests.post(
+                                        f"https://api.mercadolibre.com/items/{item_id}/description",
+                                        json={"plain_text": str(pub_descripcion).strip()},
+                                        headers=headers_post,
+                                        timeout=8,
+                                    )
+                                except Exception:
+                                    pass
+
+                            st.success(f"🎉 ¡Publicación exitosa! ID Item: **{item_id}**")
+                            if permalink:
+                                st.markdown(f"🔗 [Ver Publicación en Mercado Libre]({permalink})")
+                        else:
+                            err_resp = res_api.json() if res_api.content else {}
+                            st.error(f"Error API MeLi ({res_api.status_code}): {err_resp.get('message', res_api.text)}")
+                            if "cause" in err_resp:
+                                st.write("📋 Detalle técnico retornado por la API:", err_resp.get("cause"))
+                except Exception as e:
+                    st.error(f"Error de conexión: {e}")
 
 # ------------------------------------------------------------------------------
-# SECCIÓN 6: MODO DEFENSIVO & REPRICING AUTOMÁTICO DE TUS PUBLICACIONES
+# SECCIÓN 6: MODO DEFENSIVO & REPRICING DE TUS PUBLICACIONES
 # ------------------------------------------------------------------------------
 elif tab_activa == 6:
-    st.header("🛡️ Modo Defensivo & Repricing Automático de Tus Publicaciones")
-    st.caption("Monitoreo en vivo de tus publicaciones activas en MeLi, comparación con el BuyBox/competencia y cálculo de piso anti-pérdida.")
+    st.header("🛡️ Modo Defensivo & Repricing de Tus Publicaciones")
+    st.caption("Auditoría de tus publicaciones activas contra tu costo real (Lista Gold por SKU/EAN) y cálculo del piso anti-pérdida.")
 
     token_defensivo = st.session_state["access_token"]
     if not token_defensivo:
-        st.warning("⚠️ Para utilizar el Modo Defensivo y auditar tus publicaciones en vivo, conectá tu cuenta de Mercado Libre en la barra lateral con un Access Token válido.")
+        st.warning("⚠️ Para usar el Modo Defensivo conectá tu cuenta de Mercado Libre en la barra lateral con un Access Token válido.")
     else:
         user_id_activo = st.session_state["user_info"].get("id")
         if not user_id_activo:
@@ -2910,163 +2834,215 @@ elif tab_activa == 6:
 
         col_def1, col_def2 = st.columns([3, 1])
         with col_def1:
-            st.info("ℹ️ Este módulo escanea tus publicaciones activas, cruza su EAN/SKU con tu Lista Gold y te muestra el **Piso Mínimo Rentable** frente al precio del mercado.")
+            st.info(
+                "ℹ️ Se cruza cada publicación con tu Lista Gold usando el **SKU del vendedor o el EAN/GTIN** de la publicación. "
+                "Si no hay match, el costo es una estimación (45% del precio) y la fila se marca como **sin costo real**."
+            )
         with col_def2:
-            btn_escanear_mis_pubs = st.button("🛡️ ESCANEAR MIS PUBLICACIONES", type="primary", use_container_width=True)
+            btn_escanear_mis_pubs = st.button("🛡️ ESCANEAR MIS PUBLICACIONES", type="primary", key="btn_escanear", **S_BTN)
 
-        if btn_escanear_mis_pubs or "mis_pubs_cache" in st.session_state:
-            if btn_escanear_mis_pubs:
-                with st.spinner("Obteniendo tus publicaciones activas desde la API de Mercado Libre..."):
-                    url_search_my_items = f"https://api.mercadolibre.com/users/{user_id_activo}/items/search?status=active&limit=50"
-                    res_my = http_get_con_reintentos(url_search_my_items, headers=get_meli_headers(token_defensivo), timeout=10)
-                    if res_my is not None and res_my.status_code == 200:
-                        my_ids = res_my.json().get("results", []) or []
-                        mis_items_detalles: List[Dict[str, Any]] = []
-                        if my_ids:
-                            for i in range(0, len(my_ids), 20):
-                                chunk_ids = ",".join(my_ids[i : i + 20])
-                                multi_res = http_get_con_reintentos(
-                                    f"https://api.mercadolibre.com/items?ids={chunk_ids}",
-                                    headers=get_meli_headers(token_defensivo),
-                                    timeout=8,
-                                )
-                                if multi_res is not None and multi_res.status_code == 200:
-                                    for entry in multi_res.json():
-                                        if entry.get("code") == 200:
-                                            b = entry.get("body", {})
-                                            mis_items_detalles.append(
-                                                {
-                                                    "id": b.get("id"),
-                                                    "title": b.get("title"),
-                                                    "price": float(b.get("price", 0.0)),
-                                                    "stock": int(b.get("available_quantity", 0)),
-                                                    "permalink": construir_url_canonica_meli(
-                                                        b.get("id"), b.get("permalink", ""), b.get("catalog_product_id", "")
-                                                    ),
-                                                    "catalog_product_id": b.get("catalog_product_id", ""),
-                                                }
-                                            )
-                        st.session_state["mis_pubs_cache"] = mis_items_detalles
-                    elif res_my is not None:
-                        st.error(f"Error al obtener tus publicaciones (HTTP {res_my.status_code})")
-                    else:
-                        st.error("Error de conexión al consultar publicaciones.")
+        MAX_PUBS_ESCANEO = 500
 
-            mis_pubs = st.session_state.get("mis_pubs_cache", [])
-            if mis_pubs:
-                st.success(f"✅ Se encontraron **{len(mis_pubs)} publicaciones activas** en tu cuenta.")
-
-                auditoria_rows: List[Dict[str, Any]] = []
-                for pub in mis_pubs:
-                    t_pub = pub["title"]
-                    p_actual = pub["price"]
-
-                    found_g, costo_g, _, _ = buscar_costo_y_titulo_en_lista_gold(t_pub)
-                    if not found_g:
-                        costo_g = p_actual * 0.45
-
-                    found_mat, costo_env_p, _, _, _, _, _ = buscar_datos_en_matriz(t_pub, p_actual)
-                    if not found_mat:
-                        costo_env_p = 25000.0
-
-                    deducciones_fijas_pct = 0.245 + 0.145
-                    piso_minimo_recomendado = round((costo_g + costo_env_p) / (1.0 - deducciones_fijas_pct), 2)
-
-                    estado_alerta = "🟢 Margen Saludable"
-                    if p_actual < piso_minimo_recomendado:
-                        estado_alerta = "🔴 VENDIENDO A PÉRDIDA"
-                    elif p_actual < (piso_minimo_recomendado * 1.1):
-                        estado_alerta = "🟡 Margen Crítico"
-
-                    auditoria_rows.append(
-                        {
-                            "ID": pub["id"],
-                            "Título": t_pub,
-                            "Precio Actual ($)": p_actual,
-                            "Costo Gold ($)": costo_g,
-                            "Flete Est. ($)": costo_env_p,
-                            "Piso Mínimo ($)": piso_minimo_recomendado,
-                            "Estado": estado_alerta,
-                            "Enlace": pub["permalink"],
-                        }
+        if btn_escanear_mis_pubs:
+            with st.spinner("Obteniendo tus publicaciones activas desde la API de Mercado Libre..."):
+                my_ids: List[str] = []
+                offset = 0
+                error_scan = ""
+                while offset < MAX_PUBS_ESCANEO:
+                    res_my = http_get_con_reintentos(
+                        f"https://api.mercadolibre.com/users/{user_id_activo}/items/search?status=active&limit=50&offset={offset}",
+                        headers=get_meli_headers(st.session_state["access_token"]),
+                        timeout=10,
                     )
+                    if res_my is None or res_my.status_code != 200:
+                        error_scan = f"HTTP {res_my.status_code}" if res_my is not None else "error de conexión"
+                        break
+                    j_my = res_my.json()
+                    page_ids = j_my.get("results", []) or []
+                    my_ids.extend(page_ids)
+                    total_my = int((j_my.get("paging") or {}).get("total", 0) or 0)
+                    offset += 50
+                    if not page_ids or offset >= total_my:
+                        break
 
-                df_audit = pd.DataFrame(auditoria_rows)
+                if error_scan and not my_ids:
+                    st.error(f"Error al obtener tus publicaciones ({error_scan}).")
+                else:
+                    mis_items_detalles: List[Dict[str, Any]] = []
+                    for i in range(0, len(my_ids), 20):
+                        chunk_ids = ",".join(my_ids[i : i + 20])
+                        multi_res = http_get_con_reintentos(
+                            f"https://api.mercadolibre.com/items?ids={chunk_ids}",
+                            headers=get_meli_headers(st.session_state["access_token"]),
+                            timeout=8,
+                        )
+                        if multi_res is not None and multi_res.status_code == 200:
+                            for entry in multi_res.json():
+                                if entry.get("code") == 200:
+                                    b = entry.get("body", {})
+                                    attrs = {a.get("id"): a.get("value_name") for a in (b.get("attributes") or []) if isinstance(a, dict)}
+                                    claves: List[str] = []
+                                    for cand in [b.get("seller_custom_field"), attrs.get("SELLER_SKU"), attrs.get("GTIN"), attrs.get("EAN")]:
+                                        if cand:
+                                            for parte in str(cand).split(","):
+                                                if parte.strip():
+                                                    claves.append(parte.strip())
+                                    mis_items_detalles.append(
+                                        {
+                                            "id": b.get("id"),
+                                            "title": b.get("title"),
+                                            "price": float(b.get("price", 0.0)),
+                                            "stock": int(b.get("available_quantity", 0)),
+                                            "permalink": construir_url_canonica_meli(b.get("id"), b.get("permalink", ""), b.get("catalog_product_id", "")),
+                                            "claves": claves,
+                                        }
+                                    )
+                    st.session_state["mis_pubs_cache"] = mis_items_detalles
+                    if error_scan:
+                        st.warning(f"Se obtuvieron {len(my_ids)} publicaciones; la paginación se cortó por {error_scan}.")
+                    if len(my_ids) >= MAX_PUBS_ESCANEO:
+                        st.warning(f"Se auditaron las primeras {MAX_PUBS_ESCANEO} publicaciones.")
 
-                st.subheader("📋 Auditoría Defensiva de Tus Publicaciones en Vivo")
-                st.dataframe(
-                    df_audit[["ID", "Título", "Precio Actual ($)", "Costo Gold ($)", "Piso Mínimo ($)", "Estado", "Enlace"]],
-                    column_config={
-                        "Precio Actual ($)": st.column_config.NumberColumn(format="$%,.2f"),
-                        "Costo Gold ($)": st.column_config.NumberColumn(format="$%,.2f"),
-                        "Piso Mínimo ($)": st.column_config.NumberColumn(format="$%,.2f"),
-                        "Enlace": st.column_config.LinkColumn("Ver en MeLi", display_text="Ir 🔗"),
-                    },
-                    use_container_width=True,
-                    hide_index=True,
+        mis_pubs = st.session_state.get("mis_pubs_cache", [])
+        if mis_pubs:
+            st.success(f"✅ Se encontraron **{len(mis_pubs)} publicaciones activas** en tu cuenta.")
+
+            com_base_def = st.session_state["tasas_cuotas"]["1 Pago / Clásica"]["comision_base"]
+            factor_neto_def = 1.0 - com_base_def - ALICUOTA_IIBB - tasa_iva_sobre_pvp()
+
+            auditoria_rows: List[Dict[str, Any]] = []
+            for pub in mis_pubs:
+                p_actual = pub["price"]
+
+                found_g, costo_g = False, 0.0
+                for clave in pub.get("claves", []):
+                    found_g, costo_g, _, _ = buscar_costo_y_titulo_en_lista_gold(clave)
+                    if found_g:
+                        break
+                costo_real = found_g and costo_g > 0
+                if not costo_real:
+                    costo_g = p_actual * 0.45
+
+                found_mat, costo_env_p = False, 25000.0
+                for clave in pub.get("claves", []):
+                    found_mat, costo_env_p, _, _, _, _, _ = buscar_datos_en_matriz(clave, p_actual)
+                    if found_mat:
+                        break
+                if not found_mat:
+                    costo_env_p = 25000.0
+
+                piso_minimo_recomendado = round((costo_g + costo_env_p) / factor_neto_def, 2) if factor_neto_def > 0 else 0.0
+
+                if not costo_real:
+                    estado_alerta = "⚪ Sin costo real (estimado)"
+                elif p_actual < piso_minimo_recomendado:
+                    estado_alerta = "🔴 VENDIENDO A PÉRDIDA"
+                elif p_actual < (piso_minimo_recomendado * 1.1):
+                    estado_alerta = "🟡 Margen Crítico"
+                else:
+                    estado_alerta = "🟢 Margen Saludable"
+
+                auditoria_rows.append(
+                    {
+                        "ID": pub["id"],
+                        "Título": pub["title"],
+                        "Precio Actual ($)": p_actual,
+                        "Costo ($)": costo_g,
+                        "Origen costo": "Lista Gold" if costo_real else "Estimado 45%",
+                        "Flete Est. ($)": costo_env_p,
+                        "Piso Mínimo ($)": piso_minimo_recomendado,
+                        "Estado": estado_alerta,
+                        "Enlace": pub["permalink"],
+                    }
                 )
 
-                st.download_button(
-                    "⬇️ Exportar Auditoría Defensiva (.xlsx)",
-                    data=dataframe_a_excel_bytes(df_audit, sheet_name="Auditoria_Defensiva"),
-                    file_name="auditoria_defensiva_meli.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                )
+            df_audit = pd.DataFrame(auditoria_rows)
+            sin_costo = int((df_audit["Origen costo"] != "Lista Gold").sum())
+            if sin_costo:
+                st.warning(f"{sin_costo} de {len(df_audit)} publicaciones no tienen costo real en la Lista Gold (falta SKU/EAN en la publicación o en la lista). Sus estados no son confiables.")
 
-                st.markdown("<hr style='margin: 10px 0;'>", unsafe_allow_html=True)
-                st.subheader("⚡ Acción de Repricing Masivo / Defensivo por Lotes")
+            st.subheader("📋 Auditoría Defensiva de Tus Publicaciones en Vivo")
+            st.dataframe(
+                df_audit[["ID", "Título", "Precio Actual ($)", "Costo ($)", "Origen costo", "Piso Mínimo ($)", "Estado", "Enlace"]],
+                column_config={
+                    "Precio Actual ($)": st.column_config.NumberColumn(format=FMT_ARS2),
+                    "Costo ($)": st.column_config.NumberColumn(format=FMT_ARS2),
+                    "Piso Mínimo ($)": st.column_config.NumberColumn(format=FMT_ARS2),
+                    "Enlace": st.column_config.LinkColumn("Ver en MeLi", display_text="Ir 🔗"),
+                },
+                hide_index=True,
+                **S_DF,
+            )
 
-                pub_a_editar = st.selectbox(
-                    "Seleccioná la publicación que querés ajustar de precio:",
-                    [f"{row['ID']} - {row['Título'][:45]} (Actual: ${row['Precio Actual ($)']:,.0f})" for row in auditoria_rows],
-                )
+            st.download_button(
+                "⬇️ Exportar Auditoría Defensiva (.xlsx)",
+                data=dataframe_a_excel_bytes(df_audit, sheet_name="Auditoria_Defensiva"),
+                file_name="auditoria_defensiva_meli.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
 
-                if pub_a_editar:
-                    selected_id = pub_a_editar.split(" - ")[0]
-                    matched_row = next((r for r in auditoria_rows if r["ID"] == selected_id), None)
+            st.markdown("<hr style='margin: 10px 0;'>", unsafe_allow_html=True)
+            st.subheader("⚡ Ajuste de precio de una publicación")
 
-                    if matched_row:
-                        c_ed1, c_ed2, c_ed3 = st.columns(3)
-                        with c_ed1:
-                            st.metric("Precio Actual en MeLi", f"${matched_row['Precio Actual ($)']:,.2f}")
-                        with c_ed2:
-                            st.metric("Piso Mínimo Seguro (Break-Even)", f"${matched_row['Piso Mínimo ($)']:,.2f}")
-                        with c_ed3:
-                            nuevo_precio_input = st.number_input(
-                                "Nuevo Precio Defensivo ($)",
-                                min_value=float(matched_row["Piso Mínimo ($)"]),
-                                value=float(matched_row["Precio Actual ($)"]),
-                                step=500.0,
-                            )
+            pub_a_editar = st.selectbox(
+                "Seleccioná la publicación que querés ajustar de precio:",
+                [f"{row['ID']} - {str(row['Título'])[:45]} (Actual: ${row['Precio Actual ($)']:,.0f})" for row in auditoria_rows],
+            )
 
-                        if st.button("🛡️ APLICAR CAMBIO DE PRECIO EN MERCADO LIBRE", type="primary"):
+            if pub_a_editar:
+                selected_id = pub_a_editar.split(" - ")[0]
+                matched_row = next((r for r in auditoria_rows if r["ID"] == selected_id), None)
+
+                if matched_row:
+                    c_ed1, c_ed2, c_ed3 = st.columns(3)
+                    with c_ed1:
+                        st.metric("Precio Actual en MeLi", f"${matched_row['Precio Actual ($)']:,.2f}")
+                    with c_ed2:
+                        st.metric("Piso Mínimo Seguro (Break-Even)", f"${matched_row['Piso Mínimo ($)']:,.2f}")
+                    with c_ed3:
+                        # FIX v197: antes min_value=piso rompía la solapa cuando el precio actual estaba bajo el piso
+                        nuevo_precio_input = st.number_input(
+                            "Nuevo Precio ($)",
+                            min_value=0.0,
+                            value=float(matched_row["Precio Actual ($)"]),
+                            step=500.0,
+                            key=f"nuevo_precio_{selected_id}",
+                        )
+
+                    if nuevo_precio_input < float(matched_row["Piso Mínimo ($)"]):
+                        st.warning("⚠️ El nuevo precio queda por debajo del piso mínimo estimado: venderías a pérdida.")
+
+                    confirmar_precio = st.checkbox("Confirmo el cambio de precio en Mercado Libre", key=f"chk_conf_precio_{selected_id}")
+                    if st.button("🛡️ APLICAR CAMBIO DE PRECIO EN MERCADO LIBRE", type="primary", key="btn_aplicar_precio"):
+                        if not confirmar_precio:
+                            st.error("Marcá la casilla de confirmación para aplicar el cambio.")
+                        else:
                             try:
-                                headers_put = {"Authorization": f"Bearer {token_defensivo}", "Content-Type": "application/json"}
-                                payload_put = {"price": float(nuevo_precio_input)}
+                                headers_put = {"Authorization": f"Bearer {st.session_state['access_token']}", "Content-Type": "application/json"}
                                 res_put = requests.put(
                                     f"https://api.mercadolibre.com/items/{selected_id}",
-                                    json=payload_put,
+                                    json={"price": float(nuevo_precio_input)},
                                     headers=headers_put,
                                     timeout=10,
                                 )
                                 if res_put.status_code == 200:
-                                    st.success(f"🎉 ¡Precio actualizado con éxito en Mercado Libre para el ítem {selected_id} a ${nuevo_precio_input:,.2f}!")
+                                    st.success(f"🎉 Precio actualizado en Mercado Libre para el ítem {selected_id}: ${nuevo_precio_input:,.2f}")
                                 else:
                                     err_json = res_put.json() if res_put.content else {}
                                     st.error(f"Error al actualizar precio en MeLi: {err_json.get('message', res_put.text)}")
                             except Exception as e:
                                 st.error(f"Error de red: {e}")
-            else:
-                st.info("ℹ️ No se detectaron publicaciones activas en esta cuenta o el token no tiene permisos de lectura de ítems.")
+        elif "mis_pubs_cache" in st.session_state:
+            st.info("ℹ️ No se detectaron publicaciones activas en esta cuenta o el token no tiene permisos de lectura de ítems.")
 
 # ------------------------------------------------------------------------------
-# SECCIÓN 7: COTIZADOR & COMPLETADOR MASIVO DE MATRIZ (.XLSX) — FIX v196.2
+# SECCIÓN 7: COTIZADOR & COMPLETADOR MASIVO DE MATRIZ (.XLSX)
 # ------------------------------------------------------------------------------
 elif tab_activa == 7:
     st.header("📥 Cotizador & Completador Masivo de Matriz (.xlsx)")
     st.caption(
-        "Completa subcategoria, PVG GANADOR, PVP 2, PVP en 3, 6, 9 y 12 pagos, LINK, VENDEDOR GANADOR, TIPO ENVIO y COSTO ENVIO. "
-        "Si la API no devuelve ofertas o está restringida, permite estimar PVP desde Lista Gold o margen base para que la matriz no quede en None."
+        "Completa subcategoria, PVG GANADOR (BuyBox), PVP 2, PVP en 3/6/9/12 pagos, LINK, VENDEDOR GANADOR, TIPO ENVIO y COSTO ENVIO. "
+        "Si la API no devuelve ofertas, puede estimar el PVP desde Lista Gold. Se procesa por tandas y el avance se conserva."
     )
 
     archivo_matriz_cot = st.file_uploader(
@@ -3079,74 +3055,45 @@ elif tab_activa == 7:
     if archivo_matriz_cot is not None:
         xls_c = pd.ExcelFile(archivo_matriz_cot)
         hoja_c = st.selectbox("📄 Seleccioná la hoja a procesar", xls_c.sheet_names, index=0, key="sel_hoja_cot_tab7")
-        df_base_c = pd.read_excel(archivo_matriz_cot, sheet_name=hoja_c)
+        df_base_c = xls_c.parse(hoja_c)
 
         st.markdown(f"**Filas detectadas:** `{len(df_base_c)}` | **Columnas:** `{len(df_base_c.columns)}`")
 
-        c_o1, c_o2, c_o3 = st.columns(3)
+        c_o1, c_o2, c_o3, c_o4 = st.columns(4)
         with c_o1:
-            max_filas_c = st.number_input(
-                "Cantidad de filas a procesar (0 = todas)",
-                min_value=0,
-                max_value=len(df_base_c),
-                value=0,
-                step=10,
-                key="num_max_filas_cot_tab7",
-            )
+            fila_ini = st.number_input("Fila inicial (0 = primera)", min_value=0, max_value=max(len(df_base_c) - 1, 0), value=0, step=10, key="num_fila_ini_cot_tab7")
         with c_o2:
-            pausa_c = st.slider(
-                "Pausa entre consultas (seg)",
-                min_value=0.05,
-                max_value=1.5,
-                value=0.25,
-                step=0.05,
-                key="slider_pausa_cot_tab7",
-            )
+            max_filas_c = st.number_input("Cantidad de filas (0 = hasta el final)", min_value=0, max_value=len(df_base_c), value=0, step=10, key="num_max_filas_cot_tab7")
         with c_o3:
-            calc_envio_c = st.checkbox(
-                "Calcular COSTO ENVIO por peso/PVP",
-                value=True,
-                key="chk_costo_envio_cot_tab7",
-            )
+            pausa_c = st.slider("Pausa entre consultas (seg)", min_value=0.05, max_value=1.5, value=0.25, step=0.05, key="slider_pausa_cot_tab7")
+        with c_o4:
+            calc_envio_c = st.checkbox("Calcular COSTO ENVIO por peso/PVP", value=True, key="chk_costo_envio_cot_tab7")
 
-        c_r1, c_r2, c_r3 = st.columns(3)
+        c_r1, c_r2, c_r3, c_r4 = st.columns(4)
         with c_r1:
-            usar_fallback_pvp = st.checkbox(
-                "Respaldo PVP si MeLi no devuelve ofertas",
-                value=True,
-                key="chk_fallback_pvp_tab7",
-            )
+            usar_fallback_pvp = st.checkbox("Respaldo PVP si MeLi no devuelve ofertas", value=True, key="chk_fallback_pvp_tab7")
         with c_r2:
-            mult_respaldo_pvp = st.number_input(
-                "Multiplicador sobre Costo Gold (respaldo)",
-                min_value=1.1,
-                max_value=5.0,
-                value=2.0,
-                step=0.1,
-                key="num_mult_respaldo_tab7",
-            )
+            mult_respaldo_pvp = st.number_input("Multiplicador sobre Costo Gold (respaldo)", min_value=1.1, max_value=5.0, value=2.0, step=0.1, key="num_mult_respaldo_tab7")
         with c_r3:
-            completar_subcat_api = st.checkbox(
-                "Completar subcategoria si está vacía",
-                value=True,
-                key="chk_subcat_api_tab7",
-            )
+            completar_subcat_api = st.checkbox("Completar subcategoria si está vacía", value=True, key="chk_subcat_api_tab7")
+        with c_r4:
+            continuar_previo = st.checkbox("Continuar sobre resultados anteriores", value=True, key="chk_continuar_tab7")
 
-        if st.button("🚀 COMPLETAR MATRIZ DESDE MELI", type="primary", use_container_width=True, key="btn_run_cot_tab7"):
-            df_out = df_base_c.copy()
+        firma_actual = (archivo_matriz_cot.name, hoja_c, len(df_base_c))
+
+        if st.button("🚀 COMPLETAR MATRIZ DESDE MELI", type="primary", key="btn_run_cot_tab7", **S_BTN):
+            if (
+                continuar_previo
+                and st.session_state.get("df_matriz_completada_v196") is not None
+                and st.session_state.get("firma_matriz_v196") == firma_actual
+            ):
+                df_out = st.session_state["df_matriz_completada_v196"].copy()
+            else:
+                df_out = df_base_c.copy()
+
             cols_salida = [
-                "subcategoria",
-                "PVG GANADOR",
-                "PVP 2",
-                "PVP 3 PAGOS",
-                "PVP 6 PAGOS",
-                "PVP 9 PAGOS",
-                "PVP 12 PAGOS",
-                "LINK",
-                "VENDEDOR GANADOR",
-                "TIPO ENVIO",
-                "COSTO ENVIO",
-                "ESTADO_COTIZADOR",
+                "subcategoria", "PVG GANADOR", "PVP 2", "PVP 3 PAGOS", "PVP 6 PAGOS", "PVP 9 PAGOS",
+                "PVP 12 PAGOS", "LINK", "VENDEDOR GANADOR", "TIPO ENVIO", "COSTO ENVIO", "ESTADO_COTIZADOR",
             ]
             for col_obj in cols_salida:
                 if col_obj not in df_out.columns:
@@ -3154,27 +3101,23 @@ elif tab_activa == 7:
                 df_out[col_obj] = df_out[col_obj].astype("object")
 
             headers_c = get_meli_headers(st.session_state["access_token"])
-            total_proc = len(df_out) if max_filas_c == 0 else min(int(max_filas_c), len(df_out))
+            inicio = int(fila_ini)
+            fin = len(df_out) if max_filas_c == 0 else min(inicio + int(max_filas_c), len(df_out))
+            total_proc = max(fin - inicio, 0)
             pausa_efectiva_c = max(float(pausa_c), 0.20) if total_proc > 25 else float(pausa_c)
 
             barra_c = st.progress(0)
             estado_c = st.empty()
+            resumen_c = {"api_ok": 0, "respaldo_ok": 0, "sin_datos": 0, "bloqueo_403": 0}
 
-            resumen_c = {
-                "api_ok": 0,
-                "respaldo_ok": 0,
-                "sin_datos": 0,
-                "bloqueo_403": 0,
-            }
-
-            for idx in range(total_proc):
+            for n, idx in enumerate(range(inicio, fin)):
                 row = df_out.iloc[idx]
                 art_val = str(row.get("Articulo", "") or "").strip()
                 ean_limpio = normalizar_ean_matriz(row.get("ean", ""))
                 desc = str(row.get("Descripcion", "") or "").strip()
                 peso_fact = calcular_peso_facturable_fila_matriz(row)
 
-                estado_c.text(f"Procesando fila {idx + 1}/{total_proc} — Art: {art_val} | EAN: {ean_limpio or 'S/D'}")
+                estado_c.text(f"Procesando fila {n + 1}/{total_proc} (fila {idx}) — Art: {art_val} | EAN: {ean_limpio or 'S/D'}")
 
                 pvg_ganador = np.nan
                 pvp_2 = np.nan
@@ -3186,54 +3129,55 @@ elif tab_activa == 7:
                 vendedor_ganador = ""
                 tipo_envio = ""
                 estado_fila = "SIN_DATOS"
+                estado_api = "SIN_CONSULTA"  # FIX v197: antes podía quedar sin definir si la fila no tenía EAN ni descripción
                 ofertas: List[Dict[str, Any]] = []
+                buybox: Optional[Dict[str, Any]] = None
 
                 if ean_limpio or desc:
-                    ofertas, estado_api = consultar_ofertas_ean_para_matriz(ean_limpio, desc, headers_c)
-                    if estado_api == "BLOQUEO_403":
+                    ofertas, estado_api, buybox = consultar_ofertas_ean_para_matriz(ean_limpio, desc, headers_c)
+                    if estado_api.startswith("BLOQUEO"):
                         resumen_c["bloqueo_403"] += 1
 
-                    if ofertas:
-                        ganador = ofertas[0]
+                    ganador = buybox or (ofertas[0] if ofertas else None)
+                    if ganador:
                         pvg_ganador = float(ganador["price"])
-                        link_ganador = ganador["permalink"] or construir_url_canonica_meli(
-                            ganador.get("item_id", ""), "", ganador.get("catalog_id", "")
-                        )
-                        tipo_envio = mapear_tipo_envio_meli(ganador["logistic_type"], ganador["free_shipping"])
-                        vendedor_ganador = resolver_vendedor_nickname_oficial(ganador["seller_id"], st.session_state["access_token"])
-                        if len(ofertas) > 1:
-                            pvp_2 = float(ofertas[1]["price"])
+                        link_ganador = ganador.get("permalink") or construir_url_canonica_meli(ganador.get("item_id", ""), "", ganador.get("catalog_id", ""))
+                        tipo_envio = mapear_tipo_envio_meli(ganador.get("logistic_type", ""), bool(ganador.get("free_shipping", False)))
+                        vendedor_ganador = resolver_vendedor_nickname_oficial(ganador.get("seller_id"), st.session_state["access_token"])
+                        otros = [o for o in ofertas if o.get("item_id") != ganador.get("item_id")]
+                        if otros:
+                            pvp_2 = float(otros[0]["price"])
 
-                        pvp_3 = calcular_pvp_en_cuotas(pvg_ganador, 3, ofertas)
-                        pvp_6 = calcular_pvp_en_cuotas(pvg_ganador, 6, ofertas)
-                        pvp_9 = calcular_pvp_en_cuotas(pvg_ganador, 9, ofertas)
-                        pvp_12 = calcular_pvp_en_cuotas(pvg_ganador, 12, ofertas)
-                        estado_fila = estado_api
+                        ofertas_calc = ofertas if ofertas else [ganador]
+                        pvp_3 = calcular_pvp_en_cuotas(pvg_ganador, 3, ofertas_calc)
+                        pvp_6 = calcular_pvp_en_cuotas(pvg_ganador, 6, ofertas_calc)
+                        pvp_9 = calcular_pvp_en_cuotas(pvg_ganador, 9, ofertas_calc)
+                        pvp_12 = calcular_pvp_en_cuotas(pvg_ganador, 12, ofertas_calc)
+                        estado_fila = estado_api + (" +BUYBOX" if buybox else "")
                         resumen_c["api_ok"] += 1
 
-                # Respaldo si la API no devolvió ofertas
-                if pd.isna(pvg_ganador) and usar_fallback_pvp:
-                    clave_gold = ean_limpio or art_val or desc
-                    found_g, costo_g, _, _ = buscar_costo_y_titulo_en_lista_gold(clave_gold)
-                    if found_g and costo_g > 0:
-                        pvg_ganador = round(costo_g * float(mult_respaldo_pvp), 2)
-                        pvp_2 = pvg_ganador
-                        pvp_3 = calcular_pvp_en_cuotas(pvg_ganador, 3, [])
-                        pvp_6 = calcular_pvp_en_cuotas(pvg_ganador, 6, [])
-                        pvp_9 = calcular_pvp_en_cuotas(pvg_ganador, 9, [])
-                        pvp_12 = calcular_pvp_en_cuotas(pvg_ganador, 12, [])
-                        vendedor_ganador = "Estimado Lista Gold"
-                        tipo_envio = "ME2"
-                        estado_fila = "RESPALDO_GOLD"
-                        resumen_c["respaldo_ok"] += 1
+                if pd.isna(pvg_ganador):
+                    if usar_fallback_pvp:
+                        clave_gold = ean_limpio or art_val or desc
+                        found_g, costo_g, _, _ = buscar_costo_y_titulo_en_lista_gold(clave_gold)
+                        if found_g and costo_g > 0:
+                            pvg_ganador = round(costo_g * float(mult_respaldo_pvp), 2)
+                            pvp_2 = pvg_ganador
+                            pvp_3 = calcular_pvp_en_cuotas(pvg_ganador, 3, [])
+                            pvp_6 = calcular_pvp_en_cuotas(pvg_ganador, 6, [])
+                            pvp_9 = calcular_pvp_en_cuotas(pvg_ganador, 9, [])
+                            pvp_12 = calcular_pvp_en_cuotas(pvg_ganador, 12, [])
+                            vendedor_ganador = "Estimado Lista Gold"
+                            tipo_envio = "ME2"
+                            estado_fila = "RESPALDO_GOLD"
+                            resumen_c["respaldo_ok"] += 1
+                        else:
+                            resumen_c["sin_datos"] += 1
+                            estado_fila = estado_api if estado_api.startswith("BLOQUEO") else "SIN_OFERTAS_MELI"
                     else:
                         resumen_c["sin_datos"] += 1
-                        estado_fila = estado_api if estado_api == "BLOQUEO_403" else "SIN_OFERTAS_MELI"
-                elif pd.isna(pvg_ganador):
-                    resumen_c["sin_datos"] += 1
-                    estado_fila = estado_api if estado_api == "BLOQUEO_403" else "SIN_OFERTAS_MELI"
+                        estado_fila = estado_api if estado_api.startswith("BLOQUEO") else "SIN_OFERTAS_MELI"
 
-                # Subcategoría si está vacía o "None"
                 subcat_prev = row.get("subcategoria", None)
                 subcat_vacia = pd.isna(subcat_prev) or str(subcat_prev).strip() in ("", "None", "nan")
                 if completar_subcat_api and subcat_vacia:
@@ -3265,47 +3209,52 @@ elif tab_activa == 7:
                     df_out.at[idx, "VENDEDOR GANADOR"] = vendedor_ganador
                 if tipo_envio:
                     df_out.at[idx, "TIPO ENVIO"] = tipo_envio
-
                 df_out.at[idx, "ESTADO_COTIZADOR"] = estado_fila
 
                 if calc_envio_c:
                     pvp_ref = float(pvg_ganador) if pd.notna(pvg_ganador) else 208000.0
                     df_out.at[idx, "COSTO ENVIO"] = calcular_costo_envio_por_peso_facturable(peso_fact, pvp_ref)
 
-                barra_c.progress((idx + 1) / max(total_proc, 1))
-                if (idx + 1) < total_proc and pausa_efectiva_c > 0:
+                # Guardado parcial: si la página se recarga a mitad de proceso no se pierde lo ya procesado
+                if (n + 1) % 10 == 0:
+                    st.session_state["df_matriz_completada_v196"] = df_out
+                    st.session_state["firma_matriz_v196"] = firma_actual
+                    st.session_state["hoja_matriz_completada_v196"] = hoja_c
+
+                barra_c.progress((n + 1) / max(total_proc, 1))
+                if (n + 1) < total_proc and pausa_efectiva_c > 0:
                     time.sleep(pausa_efectiva_c)
 
             st.session_state["df_matriz_completada_v196"] = df_out
+            st.session_state["firma_matriz_v196"] = firma_actual
             st.session_state["hoja_matriz_completada_v196"] = hoja_c
             st.session_state["resumen_matriz_v196"] = resumen_c
-            estado_c.success(f"✅ ¡Matriz procesada por completo! ({total_proc} filas)")
+            estado_c.success(f"✅ ¡Tanda procesada! ({total_proc} filas: de la {inicio} a la {max(fin - 1, inicio)})")
 
-        if "df_matriz_completada_v196" in st.session_state:
+        if st.session_state.get("df_matriz_completada_v196") is not None:
             df_final_c = st.session_state["df_matriz_completada_v196"]
             hoja_final_c = st.session_state.get("hoja_matriz_completada_v196", "Hoja1")
             res_c = st.session_state.get("resumen_matriz_v196")
 
             if res_c:
                 st.info(
-                    f"API MeLi OK: **{res_c['api_ok']}** | "
-                    f"Respaldo Lista Gold: **{res_c['respaldo_ok']}** | "
-                    f"Sin ofertas/datos: **{res_c['sin_datos']}** | "
-                    f"Bloqueos 403 en Search: **{res_c['bloqueo_403']}**"
+                    f"API MeLi OK: **{res_c['api_ok']}** | Respaldo Lista Gold: **{res_c['respaldo_ok']}** | "
+                    f"Sin ofertas/datos: **{res_c['sin_datos']}** | Bloqueos 401/403: **{res_c['bloqueo_403']}**"
                 )
+                if res_c["bloqueo_403"]:
+                    st.warning("Hubo bloqueos 401/403 de la API: revisá el token en la barra lateral y corré la solapa 🧪 Diagnóstico API.")
 
             st.subheader("📋 Resultados de la Matriz Completada")
-            st.dataframe(df_final_c, use_container_width=True)
+            st.dataframe(df_final_c, **S_DF)
 
-            excel_bytes_c = dataframe_a_excel_bytes(df_final_c, sheet_name=hoja_final_c)
             st.download_button(
                 label="⬇️ Descargar Matriz Completada (.xlsx)",
-                data=excel_bytes_c,
+                data=dataframe_a_excel_bytes(df_final_c, sheet_name=hoja_final_c),
                 file_name="Matriz_Articulos_Completada.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 type="primary",
-                use_container_width=True,
                 key="btn_download_cot_tab7",
+                **S_DL,
             )
     else:
         st.info("👆 Subí tu archivo **`Matriz Articulos Gemini - COTIZADOR PVP.xlsx`** para completarlo y descargarlo.")
@@ -3316,33 +3265,26 @@ elif tab_activa == 7:
 elif tab_activa == 8:
     st.header(f"🔍 Comparador por Imagen Similar ({APP_VERSION})")
     st.caption(
-        "Nota: la API de Mercado Libre no expone un buscador visual abierto por imagen y /sites/MLA/search puede devolver 403 sin token. "
-        "Esta vista consulta primero catálogo (/products/search), permite cargar una planilla CSV/XLSX de candidatos si la API bloquea y calcula similitud visual con tu foto."
+        "La API de Mercado Libre no tiene búsqueda visual abierta. Esta vista busca por texto en el catálogo, calcula similitud de título "
+        "y, si cargás una foto, una similitud visual aproximada por color (orientativa: no distingue formas ni modelos). "
+        "Si la API bloquea, podés cargar una planilla CSV/XLSX de candidatos."
     )
 
     col_img, col_txt = st.columns([1, 2])
     with col_img:
-        img_subida = st.file_uploader(
-            "🖼️ Imagen de referencia",
-            type=["jpg", "jpeg", "png", "webp"],
-            key="cmp_img_ref_v196",
-        )
+        img_subida = st.file_uploader("🖼️ Imagen de referencia", type=["jpg", "jpeg", "png", "webp"], key="cmp_img_ref_v196")
         if img_subida is not None:
-            st.image(img_subida, caption="Referencia cargada", use_container_width=True)
+            st.image(img_subida, caption="Referencia cargada", **S_IMG)
 
     with col_txt:
-        termino = st.text_input(
-            "🏷️ Palabra clave / tipo de producto para consultar",
-            value="placard 2 puertas 2 cajones",
-            key="cmp_txt_query_v196",
-        )
+        termino = st.text_input("🏷️ Palabra clave / tipo de producto para consultar", value="placard 2 puertas 2 cajones", key="cmp_txt_query_v196")
         archivo_cand = st.file_uploader(
             "📄 Planilla opcional de candidatos (CSV/XLSX) con columnas: titulo, precio, link, miniatura",
             type=["csv", "xlsx"],
             key="cmp_cand_file_v196",
         )
 
-    if st.button("🔍 BUSCAR PUBLICACIONES SIMILARES", type="primary", use_container_width=True, key="cmp_btn_run_v196"):
+    if st.button("🔍 BUSCAR PUBLICACIONES SIMILARES", type="primary", key="cmp_btn_run_v196", **S_BTN):
         img_bytes = img_subida.getvalue() if img_subida is not None else None
         candidatos_ext: Optional[List[Dict[str, Any]]] = None
 
@@ -3366,7 +3308,7 @@ elif tab_activa == 8:
             except Exception as e:
                 st.error(f"Error al leer la planilla de candidatos: {e}")
 
-        with st.spinner("Consultando candidatos y calculando similitud visual..."):
+        with st.spinner("Consultando candidatos y calculando similitud..."):
             filas, diag = buscar_publicaciones_similares_por_imagen(
                 consulta_base=termino,
                 img_bytes=img_bytes,
@@ -3385,9 +3327,7 @@ elif tab_activa == 8:
             st.caption(f"Endpoint / fuente usada: `{diag.get('endpoint_usado')}` · HTTP {diag.get('status_code')}")
 
         if diag.get("error"):
-            st.warning(
-                f"API devolvió HTTP {diag.get('status_code')} en `{diag.get('endpoint_usado')}`: {diag.get('error')}"
-            )
+            st.warning(f"API devolvió HTTP {diag.get('status_code')} en `{diag.get('endpoint_usado')}`: {diag.get('error')}")
 
         if filas:
             st.success(f"Se encontraron **{len(filas)}** publicaciones con su enlace directo.")
@@ -3395,19 +3335,21 @@ elif tab_activa == 8:
             st.dataframe(
                 df_res,
                 column_config={
-                    "Similitud Imagen (%)": st.column_config.NumberColumn(format="%.1f%%"),
+                    "Puntaje (%)": st.column_config.NumberColumn(format="%.1f"),
+                    "Similitud Imagen (%)": st.column_config.NumberColumn(format="%.1f"),
+                    "Similitud Título (%)": st.column_config.NumberColumn(format="%.1f"),
                     "Miniatura": st.column_config.ImageColumn("Imagen", width="small"),
-                    "Precio ($)": st.column_config.NumberColumn(format="$%,.0f"),
+                    "Precio ($)": st.column_config.NumberColumn(format=FMT_ARS0),
                     "Stock Disp.": st.column_config.NumberColumn(format="%d"),
                     "Ventas Acum.": st.column_config.NumberColumn(format="%d"),
                     "Link": st.column_config.LinkColumn("Link MeLi", display_text="Abrir 🔗"),
                 },
-                use_container_width=True,
                 hide_index=True,
+                **S_DF,
             )
 
             st.download_button(
-                "⬇️ Exportar Comparación Visual (.xlsx)",
+                "⬇️ Exportar Comparación (.xlsx)",
                 data=dataframe_a_excel_bytes(df_res.drop(columns=["Miniatura"], errors="ignore"), sheet_name="Comparador_Imagen"),
                 file_name="comparador_imagen_meli.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -3420,23 +3362,25 @@ elif tab_activa == 8:
 # ------------------------------------------------------------------------------
 elif tab_activa == 9:
     st.header("🧪 Diagnóstico Crudo de Endpoints API Mercado Libre")
-    st.caption("Verifica en vivo el estado HTTP y la respuesta cruda JSON de cada endpoint con tu token actual.")
+    st.caption("Verifica el estado HTTP y la respuesta de cada endpoint con tu token actual.")
+    st.info(
+        "Cómo leer el resultado: `/users/me` 200 = token válido; 401 = token vencido o inválido; "
+        "`/sites/MLA/search` 403 con `/products/search` 200 = la búsqueda abierta está restringida para tu app."
+    )
 
     c_d1, c_d2 = st.columns([3, 1])
     with c_d1:
         q_diag = st.text_input("EAN / Código MLA / Palabra clave a testear", key="q_diag_api")
     with c_d2:
         st.write("")
-        btn_diag = st.button("🧪 EJECUTAR CHEQUEO API", type="primary", use_container_width=True)
+        btn_diag = st.button("🧪 EJECUTAR CHEQUEO API", type="primary", key="btn_diag", **S_BTN)
 
     if btn_diag and q_diag.strip():
         tok_diag = st.session_state["access_token"].strip()
         hdrs_diag = get_meli_headers(tok_diag)
         parsed_d = extraer_ids_meli_avanzado(q_diag.strip())
 
-        pruebas: List[Tuple[str, str]] = [
-            ("Perfil Usuario (/users/me)", "https://api.mercadolibre.com/users/me"),
-        ]
+        pruebas: List[Tuple[str, str]] = [("Perfil Usuario (/users/me)", "https://api.mercadolibre.com/users/me")]
         if parsed_d["tipo"] == "EAN":
             pruebas.append(
                 (
@@ -3480,26 +3424,10 @@ elif tab_activa == 9:
                                     catalog_detectado = j["results"][0].get("id", "")
                         except Exception:
                             pass
-                    resumen_diag.append(
-                        {
-                            "Prueba": nombre_p,
-                            "HTTP": r_p.status_code,
-                            "Tiempo (ms)": ms,
-                            "Resultados": cant_res,
-                            "URL": url_p,
-                        }
-                    )
+                    resumen_diag.append({"Prueba": nombre_p, "HTTP": r_p.status_code, "Tiempo (ms)": ms, "Resultados": cant_res, "URL": url_p})
                     respuestas_crudas.append((nombre_p, url_p, r_p.status_code, txt_raw[:4000]))
                 else:
-                    resumen_diag.append(
-                        {
-                            "Prueba": nombre_p,
-                            "HTTP": 0,
-                            "Tiempo (ms)": ms,
-                            "Resultados": "Error red",
-                            "URL": url_p,
-                        }
-                    )
+                    resumen_diag.append({"Prueba": nombre_p, "HTTP": 0, "Tiempo (ms)": ms, "Resultados": "Error red", "URL": url_p})
 
             if catalog_detectado:
                 for sub_nombre, sub_url in [
@@ -3510,18 +3438,10 @@ elif tab_activa == 9:
                     r_sub = http_get_con_reintentos(sub_url, headers=hdrs_diag, timeout=8, max_reintentos=1)
                     ms = int((time.time() - t0) * 1000)
                     if r_sub is not None:
-                        resumen_diag.append(
-                            {
-                                "Prueba": sub_nombre,
-                                "HTTP": r_sub.status_code,
-                                "Tiempo (ms)": ms,
-                                "Resultados": "-",
-                                "URL": sub_url,
-                            }
-                        )
+                        resumen_diag.append({"Prueba": sub_nombre, "HTTP": r_sub.status_code, "Tiempo (ms)": ms, "Resultados": "-", "URL": sub_url})
                         respuestas_crudas.append((sub_nombre, sub_url, r_sub.status_code, (r_sub.text or "")[:4000]))
 
-        st.dataframe(pd.DataFrame(resumen_diag), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(resumen_diag), hide_index=True, **S_DF)
 
         for nom_c, url_c, code_c, body_c in respuestas_crudas:
             with st.expander(f"{nom_c} -> HTTP {code_c}"):
