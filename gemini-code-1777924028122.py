@@ -14,7 +14,7 @@ import requests
 import streamlit as st
 from PIL import Image, ImageOps
 
-APP_VERSION = "v198.2"
+APP_VERSION = "v198.3"
 
 st.set_page_config(
     page_title=f"NQ Sales Intelligence Matrix Pro ({APP_VERSION})",
@@ -185,7 +185,6 @@ CLIENT_SECRET = _secret("MELI_CLIENT_SECRET", "")
 REDIRECT_URI = _secret("REDIRECT_URI", "https://melicost.streamlit.app").strip().rstrip("/")
 APP_PASSWORD = _secret("APP_PASSWORD", "")
 
-# Puerta de acceso opcional: definí APP_PASSWORD en los secrets para proteger la app.
 if APP_PASSWORD and not st.session_state.get("auth_ok"):
     st.title("🔒 Acceso restringido")
     pw_in = st.text_input("Contraseña de acceso", type="password", key="pw_gate")
@@ -232,14 +231,13 @@ if "tasas_cuotas" not in st.session_state:
 
 
 def tasa_iva_sobre_pvp() -> float:
-    """Si el PVP ya incluye IVA, el débito fiscal es PVP*21/121 (~17,4%); si no, 21%."""
     if st.session_state.get("pvp_incluye_iva", True):
         return ALICUOTA_IVA / (1.0 + ALICUOTA_IVA)
     return ALICUOTA_IVA
 
 
 # ------------------------------------------------------------------------------
-# CACHÉ QUE NO GUARDA RESULTADOS VACÍOS (evita "congelar" un 401/403 durante 15 minutos)
+# CACHÉ QUE NO GUARDA RESULTADOS VACÍOS
 # ------------------------------------------------------------------------------
 @st.cache_resource
 def _cache_store() -> Dict[Any, Tuple[float, Any]]:
@@ -279,7 +277,6 @@ def limpiar_todas_las_cachés() -> None:
 
 
 def esta_bloqueado(nombre: str) -> bool:
-    """True si ya recibimos un 403 en ese endpoint: evita repetir llamadas inútiles fila tras fila."""
     return bool(st.session_state.get("api_bloqueos", {}).get(nombre))
 
 
@@ -289,7 +286,7 @@ def marcar_bloqueo(nombre: str, resp: Optional[requests.Response]) -> None:
 
 
 # ------------------------------------------------------------------------------
-# HTTP + OAUTH (con refresco automático ante 401)
+# HTTP + OAUTH
 # ------------------------------------------------------------------------------
 def get_meli_headers(token: str = "") -> Dict[str, str]:
     headers = {
@@ -302,7 +299,6 @@ def get_meli_headers(token: str = "") -> Dict[str, str]:
 
 
 def get_web_headers() -> Dict[str, str]:
-    """Solo para bajar miniaturas desde el CDN de imágenes (mlstatic)."""
     return {
         "User-Agent": f"NQ-MeLi-Intelligence/{APP_VERSION}",
         "Accept": "image/*,*/*;q=0.8",
@@ -343,7 +339,6 @@ def http_get_con_reintentos(
 ) -> Optional[requests.Response]:
     hdrs = dict(headers or get_meli_headers())
     resp = _http_get_loop(url, hdrs, params, timeout, max_reintentos)
-    # Token vencido: renovar una vez con el refresh_token y reintentar
     if (
         resp is not None
         and resp.status_code == 401
@@ -421,7 +416,6 @@ def obtener_perfil_meli(token: str) -> Dict[str, Any]:
 
 
 def validar_estado_token(forzar: bool = False) -> str:
-    """Devuelve 'sin_token', 'ok', 'vencido' o 'error'. Revalida cada 10 minutos."""
     tok = st.session_state.get("access_token", "")
     if not tok:
         return "sin_token"
@@ -443,13 +437,11 @@ def validar_estado_token(forzar: bool = False) -> str:
 
 
 def sincronizar_tarifas_financiacion_meli(token: str = "") -> None:
-    """Consulta una sola vez el estado de la API de tarifas. No modifica las tasas de referencia."""
     st.session_state["tarifas_consultadas"] = True
     http_get_con_reintentos("https://api.mercadolibre.com/sites/MLA/listing_types", headers=get_meli_headers(token), timeout=6, max_reintentos=0)
 
 
 def obtener_comisiones_listing_prices(precio: float, category_id: str, token: str = "") -> List[Dict[str, Any]]:
-    """Comisión real de MeLi para un precio y categoría (/sites/MLA/listing_prices)."""
     if not category_id:
         return []
     res = http_get_con_reintentos(
@@ -480,7 +472,6 @@ def obtener_comisiones_listing_prices(precio: float, category_id: str, token: st
     return filas
 
 
-# Login OAuth: el 'code' se usa una sola vez y los errores se muestran en la barra lateral
 query_params = st.query_params
 code_auth = query_params.get("code", None)
 
@@ -554,7 +545,6 @@ def procesar_archivo_lista_gold(file: Any) -> Optional[pd.DataFrame]:
 
 
 def calcular_costo_envio_por_peso_facturable(peso_facturable: float, pvp: float = 208000.0) -> float:
-    """Tabla de referencia de costos de envío ME2. Validala periódicamente contra tus tarifas reales."""
     peso = float(peso_facturable) if pd.notna(peso_facturable) and peso_facturable > 0 else 10.0
     pvp_val = float(pvp) if pd.notna(pvp) and pvp > 0 else 208000.0
 
@@ -685,7 +675,6 @@ def procesar_matriz_articulos_df(df: pd.DataFrame, pvp_referencia: float = 20800
         df["Peso_Volumetrico_Kg"] = (df["Volumen_cm3"] / 4000).round(2)
         peso_emb = _col_num(df, "Peso embalado (Kg)")
         df["Peso_Facturable_Kg"] = np.maximum(peso_emb, df["Peso_Volumetrico_Kg"])
-        # La tarifa se calcula una sola vez por peso distinto (mucho más rápido que apply fila por fila)
         tabla = {p: calcular_costo_envio_por_peso_facturable(p, pvp_referencia) for p in df["Peso_Facturable_Kg"].unique()}
         df["Costo_Logistico_Estimado"] = df["Peso_Facturable_Kg"].map(tabla)
         return df
@@ -704,7 +693,6 @@ def _leer_excel_local(path: str, mtime: float) -> pd.DataFrame:
 
 
 def cargar_matriz_articulos_oficial(pvp_referencia: float = 208000.0) -> Optional[pd.DataFrame]:
-    """Carga la matriz (cacheada). El parámetro se mantiene por compatibilidad; las tarifas por PVP se calculan en buscar_datos_en_matriz."""
     if st.session_state["matriz_custom_df"] is not None:
         return _procesar_matriz_cached(st.session_state["matriz_custom_df"])
     for file_path in ["Matriz Articulos Gemini - COTIZADOR PVP.xlsx", "Matriz Articulos Gemini.xlsx"]:
@@ -867,7 +855,6 @@ def extraer_ids_meli_avanzado(input_raw: str) -> Dict[str, str]:
         "texto": "",
     }
 
-    # Si pegaron una URL, el título del slug sirve como texto de búsqueda (no la URL completa)
     if raw.startswith("http"):
         try:
             ruta = re.sub(r"^https?://[^/]+/", "", raw.split("?")[0].split("#")[0])
@@ -883,7 +870,6 @@ def extraer_ids_meli_avanzado(input_raw: str) -> Dict[str, str]:
         res["catalog_id"] = cat_match.group(1).upper()
         res["tipo"] = "MELI_URL_OR_ID"
 
-    # FIX v198: el ítem real viene en pdp_filters=item_id:MLA... o wid=...; "/p/MLA..." es el catálogo, no un ítem
     item_match = re.search(r"(?:item_id(?:=|:)|wid=|/up/)(MLA-?[A-Z]?\d+)", raw, re.IGNORECASE)
     if not item_match:
         item_match = re.search(r"articulo\.mercadolibre\.com\.ar/(MLA-?\d+)", raw, re.IGNORECASE)
@@ -924,7 +910,6 @@ def extraer_ids_meli_avanzado(input_raw: str) -> Dict[str, str]:
 
 
 def extraer_id_catalogo_o_ean_input(input_raw: str) -> Tuple[str, str]:
-    """Distingue catálogo, ítem, EAN o texto. Un ítem ya no se trata como catálogo."""
     parsed = extraer_ids_meli_avanzado(input_raw)
     if parsed["tipo"] == "MELI_URL_OR_ID":
         if parsed["catalog_id"]:
@@ -1038,7 +1023,6 @@ def calcular_pvp_en_cuotas(pvg_ganador: float, cuotas: int, ofertas: List[Dict[s
 
 
 def obtener_buybox_catalogo(catalog_id: str, headers: Dict[str, str]) -> Optional[Dict[str, Any]]:
-    """Devuelve el ganador real del catálogo (buy_box_winner) si existe."""
     if not catalog_id:
         return None
     res = http_get_con_reintentos(f"https://api.mercadolibre.com/products/{catalog_id}", headers=headers, timeout=8, max_reintentos=1)
@@ -1184,7 +1168,6 @@ def consultar_ofertas_ean_para_matriz(
 
 def dataframe_a_excel_bytes(df: pd.DataFrame, sheet_name: str = "Datos") -> bytes:
     output = io.BytesIO()
-    # FIX v197: la regex anterior no cerraba el corchete y lanzaba re.error en cada descarga
     safe_sheet = re.sub(r"[\[\]:*?/\\]", "_", str(sheet_name or "Datos"))[:31] or "Datos"
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
         df.to_excel(writer, index=False, sheet_name=safe_sheet)
@@ -1228,7 +1211,6 @@ def _similitud_titulo(consulta: str, titulo: str) -> float:
 
 
 def _enriquecer_candidatos_con_items(candidatos: List[Dict[str, Any]], headers: Dict[str, str], access_token: str) -> None:
-    """Completa miniatura, ventas, stock y vendedor desde /items (los datos de /products/search no los traen)."""
     ids = [c["id"] for c in candidatos if str(c.get("id", "")).upper().startswith("MLA") and not str(c.get("id", "")).upper().startswith("MLAU")]
     detalles: Dict[str, Dict[str, Any]] = {}
     for i in range(0, len(ids), 20):
@@ -1368,70 +1350,146 @@ def buscar_publicaciones_similares_por_imagen(
 # ------------------------------------------------------------------------------
 # MOTOR DE COMPETENCIA (SOLAPAS 1 Y 2) — API oficial + respaldo Web HTML/JSON
 # ------------------------------------------------------------------------------
-def _extraer_items_desde_html_meli(html_text: str, catalog_id: str = "") -> List[Dict[str, Any]]:
-    """Extrae publicaciones y precios básicos desde JSON embebido o enlaces MLA en HTML público."""
+def _parsear_precio_texto(raw_num: str, dec_num: str = "") -> float:
+    limpio = re.sub(r"[^\d.,]", "", raw_num or "").strip()
+    if not limpio:
+        return 0.0
+    if "," in limpio and "." in limpio:
+        limpio = limpio.replace(".", "").replace(",", ".")
+    elif "." in limpio and "," not in limpio:
+        partes = limpio.split(".")
+        if len(partes[-1]) == 3:
+            limpio = limpio.replace(".", "")
+    elif "," in limpio:
+        limpio = limpio.replace(",", ".")
+    if dec_num:
+        dec_clean = re.sub(r"\D", "", dec_num)[:2]
+        if dec_clean and "." not in limpio:
+            limpio = f"{limpio}.{dec_clean}"
+    try:
+        return float(limpio)
+    except Exception:
+        return 0.0
+
+
+def _extraer_items_desde_html_meli(html_text: str, catalog_id: str = "", titulo_ref: str = "") -> List[Dict[str, Any]]:
+    """Extrae publicaciones y precios desde HTML 200 (JSON embebido, tarjetas/DOM o enlaces + precios)."""
     if not html_text:
         return []
 
+    html_norm = html_text.replace("\\u002F", "/").replace("\\/", "/")
     encontrados: List[Dict[str, Any]] = []
     vistos: set[str] = set()
 
-    # 1. Buscar objetos con id MLA... y price en JSON embebido del HTML
+    def _agregar_item(
+        iid: str,
+        price_val: float,
+        titulo: str = "",
+        vendedor: str = "Mercado Libre",
+        stock: int = 0,
+        sold: int = 0,
+        link: str = "",
+    ) -> None:
+        iid_u = str(iid or "").strip().upper()
+        if not iid_u.startswith("MLA") or price_val <= 100 or iid_u in vistos:
+            return
+        vistos.add(iid_u)
+        encontrados.append(
+            {
+                "vendedor_name": (vendedor or "Mercado Libre").strip(),
+                "id": iid_u,
+                "title": (titulo or titulo_ref or f"Publicación {iid_u}").strip()[:140],
+                "price": round(float(price_val), 2),
+                "installments_qty": None,
+                "listing_type_id": "gold_pro",
+                "stock": int(stock or 0),
+                "sold_quantity": int(sold or 0),
+                "permalink": link if str(link).startswith("http") else construir_url_canonica_meli(iid_u, "", catalog_id),
+                "category_id": "MLA4765",
+            }
+        )
+
+    # 1. Objetos en JSON embebido con ID MLA y precio
     for m in re.finditer(
-        r'"id"\s*:\s*"(MLA[A-Z]?\d+)"[^}]{0,600}?"price"\s*:\s*(\d+(?:\.\d+)?)',
-        html_text,
+        r'"(?:id|item_id)"\s*:\s*"(MLA[A-Z]?\d+)"[^}]{0,1000}?"(?:price|amount|full_price|original_price)"\s*:\s*(\d+(?:[.,]\d+)?)',
+        html_norm,
+        re.IGNORECASE,
     ):
         iid = m.group(1).upper()
-        try:
-            price_val = float(m.group(2))
-        except Exception:
+        p_val = _parsear_precio_texto(m.group(2))
+        if p_val <= 100:
             continue
-        if price_val <= 0 or iid in vistos:
-            continue
-
-        ventana = html_text[max(0, m.start() - 400) : min(len(html_text), m.end() + 600)]
-        title_m = re.search(r'"title"\s*:\s*"([^"]{4,140})"', ventana)
-        seller_m = re.search(r'"nickname"\s*:\s*"([^"]{2,80})"', ventana) or re.search(
-            r'"seller_name"\s*:\s*"([^"]{2,80})"', ventana
+        ventana = html_norm[max(0, m.start() - 500) : min(len(html_norm), m.end() + 800)]
+        title_m = re.search(r'"(?:title|name)"\s*:\s*"([^"]{4,140})"', ventana)
+        seller_m = (
+            re.search(r'"(?:nickname|seller_name|store_name|official_store_name)"\s*:\s*"([^"]{2,80})"', ventana)
         )
         stock_m = re.search(r'"available_quantity"\s*:\s*(\d+)', ventana)
         sold_m = re.search(r'"sold_quantity"\s*:\s*(\d+)', ventana)
-
         titulo_limpio = (
             title_m.group(1).encode("utf-8").decode("unicode_escape", errors="ignore")
             if title_m
-            else f"Publicación {iid}"
+            else (titulo_ref or f"Publicación {iid}")
         )
         vendedor_limpio = (
             seller_m.group(1).encode("utf-8").decode("unicode_escape", errors="ignore")
             if seller_m
             else "Mercado Libre"
         )
-
-        vistos.add(iid)
-        encontrados.append(
-            {
-                "vendedor_name": vendedor_limpio,
-                "id": iid,
-                "title": titulo_limpio,
-                "price": price_val,
-                "installments_qty": None,
-                "listing_type_id": "gold_pro",
-                "stock": int(stock_m.group(1)) if stock_m else 0,
-                "sold_quantity": int(sold_m.group(1)) if sold_m else 0,
-                "permalink": construir_url_canonica_meli(iid, "", catalog_id),
-                "category_id": "MLA4765",
-            }
+        _agregar_item(
+            iid=iid,
+            price_val=p_val,
+            titulo=titulo_limpio,
+            vendedor=vendedor_limpio,
+            stock=int(stock_m.group(1)) if stock_m else 0,
+            sold=int(sold_m.group(1)) if sold_m else 0,
         )
         if len(encontrados) >= 25:
-            break
+            return encontrados
 
-    if encontrados:
-        return encontrados
+    # 2. Intento con BeautifulSoup sobre tarjetas / enlaces / precios visibles del DOM
+    try:
+        from bs4 import BeautifulSoup  # type: ignore
 
-    # 2. Respaldo ligero por enlaces MLA + precios visibles en el HTML
-    for m_link in re.finditer(r'https?://[^"\'\s<>]*?(?:MLA-?\d+|/p/MLAU?\d+)[^"\'\s<>]*', html_text, re.IGNORECASE):
-        url_raw = m_link.group(0).replace("\\u002F", "/")
+        soup = BeautifulSoup(html_norm, "html.parser")
+        for tag_a in soup.find_all("a", href=True):
+            href = str(tag_a["href"])
+            id_m = re.search(r"(MLA-?[A-Z]?\d+)", href, re.IGNORECASE)
+            if not id_m:
+                continue
+            iid = id_m.group(1).upper().replace("-", "")
+            if iid in vistos:
+                continue
+
+            card = tag_a.find_parent(["li", "div", "article"]) or tag_a.parent
+            texto_card = card.get_text(" ", strip=True) if card else tag_a.get_text(" ", strip=True)
+            precio_m = re.search(r"\$\s*([\d\.]{2,12})(?:,(\d{1,2}))?", texto_card)
+            if not precio_m:
+                continue
+            p_val = _parsear_precio_texto(precio_m.group(1), precio_m.group(2) or "")
+            if p_val <= 100:
+                continue
+
+            titulo_cand = tag_a.get_text(" ", strip=True)
+            if len(titulo_cand) < 5 and card:
+                h_tag = card.find(["h2", "h3", "a"])
+                if h_tag:
+                    titulo_cand = h_tag.get_text(" ", strip=True)
+
+            _agregar_item(
+                iid=iid,
+                price_val=p_val,
+                titulo=titulo_cand if len(titulo_cand) >= 4 else (titulo_ref or f"Publicación {iid}"),
+                link=href,
+            )
+            if len(encontrados) >= 25:
+                return encontrados
+    except Exception:
+        pass
+
+    # 3. Respaldo regex directo en el HTML por enlaces MLA y precios cercanos
+    for m_link in re.finditer(r'https?://[^"\'\s<>]*?(?:MLA-?\d+|/p/MLAU?\d+)[^"\'\s<>]*', html_norm, re.IGNORECASE):
+        url_raw = m_link.group(0)
         id_m = re.search(r"(MLA-?[A-Z]?\d+)", url_raw, re.IGNORECASE)
         if not id_m:
             continue
@@ -1439,36 +1497,23 @@ def _extraer_items_desde_html_meli(html_text: str, catalog_id: str = "") -> List
         if iid in vistos:
             continue
 
-        entorno = html_text[max(0, m_link.start() - 250) : min(len(html_text), m_link.end() + 350)]
-        precio_m = re.search(r'(?:aria-label="[^"]*?|\$)\s*([\d\.]{2,12})(?:,(\d{1,2}))?', entorno)
+        entorno = html_norm[max(0, m_link.start() - 450) : min(len(html_norm), m_link.end() + 550)]
+        entorno_sin_tags = re.sub(r"<[^>]+>", " ", entorno)
+        precio_m = re.search(r"\$\s*([\d\.]{2,12})(?:,(\d{1,2}))?", entorno_sin_tags)
         if not precio_m:
             continue
 
-        entero = precio_m.group(1).replace(".", "")
-        dec = precio_m.group(2) or "0"
-        try:
-            price_val = float(f"{entero}.{dec}")
-        except Exception:
-            continue
-        if price_val <= 100:
+        p_val = _parsear_precio_texto(precio_m.group(1), precio_m.group(2) or "")
+        if p_val <= 100:
             continue
 
-        vistos.add(iid)
-        encontrados.append(
-            {
-                "vendedor_name": "Mercado Libre",
-                "id": iid,
-                "title": f"Publicación {iid}",
-                "price": price_val,
-                "installments_qty": None,
-                "listing_type_id": "gold_pro",
-                "stock": 0,
-                "sold_quantity": 0,
-                "permalink": url_raw if url_raw.startswith("http") else construir_url_canonica_meli(iid, "", catalog_id),
-                "category_id": "MLA4765",
-            }
+        _agregar_item(
+            iid=iid,
+            price_val=p_val,
+            titulo=titulo_ref or f"Publicación {iid}",
+            link=url_raw,
         )
-        if len(encontrados) >= 20:
+        if len(encontrados) >= 25:
             break
 
     return encontrados
@@ -1507,263 +1552,218 @@ def buscar_competencia_web_fallback(
             r = requests.get(u, headers=headers_html, timeout=8)
             logs.append(f"Fallback HTML {u} -> HTTP {r.status_code}")
             if r.status_code == 200 and r.text:
-                items_html = _extraer_items_desde_html_meli(r.text, catalog_id=catalog_id)
+                items_html = _extraer_items_desde_html_meli(r.text, catalog_id=catalog_id, titulo_ref=texto_busqueda)
                 if items_html:
                     logs.append(f"Fallback HTML extrajo {len(items_html)} publicaciones desde {u}")
                     return items_html, f"Respaldo Web HTML ({u})", logs
+                logs.append(f"Fallback HTML {u} devolvió HTTP 200 pero sin ítems parseables en HTML estático")
         except Exception as e:
             logs.append(f"Fallback HTML error en {u}: {e}")
 
     return [], "", logs
-
-
 @ttl_cache(900, is_ok=lambda r: bool(r[2]))
 def buscar_competencia_integral_ean(
-    query_key: str,
-    access_token: Optional[str] = None,
+    query_input: str,
+    access_token: str = "",
     titulo_gold: str = "",
     articulo_gold: str = "",
 ) -> Tuple[str, str, List[Dict[str, Any]], str, List[str]]:
-    headers = get_meli_headers(access_token or "")
-    type_input, clean_val = extraer_id_catalogo_o_ean_input(query_key)
+    headers = get_meli_headers(access_token)
+    parsed = extraer_ids_meli_avanzado(query_input)
+    diag: List[str] = []
 
-    catalog_id = clean_val if type_input == "CATALOG_ID" else ""
-    product_title = titulo_gold.strip() if titulo_gold else ""
-    raw_items: List[Dict[str, Any]] = []
-    buy_box_item: Optional[Dict[str, Any]] = None
-    fuente_datos = "API Mercado Libre"
-    diagnostico: List[str] = []
+    catalog_id = parsed["catalog_id"]
+    item_foco_id = parsed["item_id"]
+    alt_item_id = parsed["alt_item_id"]
+    ean_code = parsed["ean"]
+    texto_busqueda = parsed.get("texto") or (titulo_gold.strip() if titulo_gold.strip() else parsed["raw"])
+    titulo_detectado = titulo_gold.strip()
+    items_competencia: List[Dict[str, Any]] = []
+    fuente = "API Mercado Libre"
+    api_restringida_403 = False
 
-    # Si es un ID de ítem, obtener su catálogo; si no existe como ítem, probar como ID de catálogo
-    if type_input == "ITEM_ID" and clean_val:
-        res_it = http_get_con_reintentos(f"https://api.mercadolibre.com/items/{clean_val}", headers=headers, timeout=8)
-        if res_it is not None:
-            diagnostico.append(f"/items/{clean_val} -> HTTP {res_it.status_code}")
-            if res_it.status_code == 200:
-                it_json = res_it.json()
-                catalog_id = it_json.get("catalog_product_id") or ""
-                if not product_title:
-                    product_title = it_json.get("title", "")
-            else:
-                catalog_id = clean_val
+    if item_foco_id or alt_item_id:
+        for cand_id in [x for x in [item_foco_id, alt_item_id] if x]:
+            res_it = http_get_con_reintentos(f"https://api.mercadolibre.com/items/{cand_id}", headers=headers, timeout=8)
+            if res_it is not None and res_it.status_code == 200:
+                b_it = res_it.json()
+                if not catalog_id and b_it.get("catalog_product_id"):
+                    catalog_id = b_it["catalog_product_id"]
+                if not titulo_detectado and b_it.get("title"):
+                    titulo_detectado = b_it["title"]
+                if not texto_busqueda and b_it.get("title"):
+                    texto_busqueda = b_it["title"]
+                break
 
-    if type_input == "EAN" and clean_val:
-        url_ean = f"https://api.mercadolibre.com/products/search?status=active&site_id=MLA&product_identifier={clean_val}"
-        res_p = http_get_con_reintentos(url_ean, headers=headers, timeout=8)
-        if res_p is not None:
-            diagnostico.append(f"/products/search (EAN={clean_val}) -> HTTP {res_p.status_code}")
-            if res_p.status_code == 200:
-                p_results = res_p.json().get("results", []) or []
-                if p_results:
-                    catalog_id = p_results[0].get("id", "")
-                    product_title = p_results[0].get("name", product_title)
+    if ean_code:
+        url_ean = f"https://api.mercadolibre.com/products/search?status=active&site_id=MLA&product_identifier={ean_code}"
+        res_ean = http_get_con_reintentos(url_ean, headers=headers, timeout=8)
+        if res_ean is not None and res_ean.status_code == 200:
+            results_ean = res_ean.json().get("results", []) or []
+            if results_ean:
+                prod_0 = results_ean[0]
+                if not catalog_id:
+                    catalog_id = prod_0.get("id", "")
+                if not titulo_detectado:
+                    titulo_detectado = prod_0.get("name", "")
+                if not texto_busqueda:
+                    texto_busqueda = prod_0.get("name", "")
+        elif res_ean is not None:
+            diag.append(f"/products/search(EAN) -> HTTP {res_ean.status_code}")
 
-    if not catalog_id:
-        q_cat_text = " ".join(filter(None, [titulo_gold.strip(), articulo_gold.strip(), product_title])).strip()
-        if not q_cat_text and type_input == "TEXT":
-            q_cat_text = clean_val
-        if q_cat_text:
-            url_p_q = f"https://api.mercadolibre.com/products/search?status=active&site_id=MLA&q={requests.utils.quote(q_cat_text)}"
-            res_pq = http_get_con_reintentos(url_p_q, headers=headers, timeout=8)
-            if res_pq is not None:
-                diagnostico.append(f"/products/search (q='{q_cat_text}') -> HTTP {res_pq.status_code}")
-                if res_pq.status_code == 200:
-                    pq_results = res_pq.json().get("results", []) or []
-                    if pq_results:
-                        catalog_id = pq_results[0].get("id", "")
-                        if not product_title:
-                            product_title = pq_results[0].get("name", "")
+    if not catalog_id and texto_busqueda:
+        url_pq = f"https://api.mercadolibre.com/products/search?status=active&site_id=MLA&q={requests.utils.quote(texto_busqueda[:80])}&limit=5"
+        res_pq = http_get_con_reintentos(url_pq, headers=headers, timeout=8)
+        if res_pq is not None and res_pq.status_code == 200:
+            pq_list = res_pq.json().get("results", []) or []
+            if pq_list:
+                catalog_id = pq_list[0].get("id", "")
+                if not titulo_detectado:
+                    titulo_detectado = pq_list[0].get("name", "")
+        elif res_pq is not None:
+            diag.append(f"/products/search(q) -> HTTP {res_pq.status_code}")
+
+    ids_a_consultar: List[str] = []
+    meta_por_id: Dict[str, Dict[str, Any]] = {}
+    bb_winner_data: Optional[Dict[str, Any]] = None
 
     if catalog_id:
-        res_cat = http_get_con_reintentos(f"https://api.mercadolibre.com/products/{catalog_id}", headers=headers, timeout=8)
-        if res_cat is not None:
-            diagnostico.append(f"/products/{catalog_id} -> HTTP {res_cat.status_code}")
-            if res_cat.status_code == 200:
-                cat_json = res_cat.json() or {}
-                if not product_title and cat_json.get("name"):
-                    product_title = cat_json.get("name")
-                bb = cat_json.get("buy_box_winner")
-                if isinstance(bb, dict) and bb.get("price"):
-                    buy_box_item = {
-                        "id": bb.get("item_id") or catalog_id,
-                        "title": product_title or f"Catálogo {catalog_id}",
-                        "price": float(bb.get("price") or 0.0),
-                        "available_quantity": int(bb.get("available_quantity") or 0),
-                        "sold_quantity": int(bb.get("sold_quantity") or 0),
-                        "permalink": construir_url_canonica_meli(bb.get("item_id") or "", "", catalog_id),
-                        "seller_id": bb.get("seller_id"),
-                        "category_id": cat_json.get("category_id", "MLA4765"),
-                        "listing_type_id": "gold_pro",
+        res_p = http_get_con_reintentos(f"https://api.mercadolibre.com/products/{catalog_id}", headers=headers, timeout=8)
+        if res_p is not None and res_p.status_code == 200:
+            p_data = res_p.json()
+            if not titulo_detectado:
+                titulo_detectado = p_data.get("name", "")
+            bb = p_data.get("buy_box_winner")
+            if isinstance(bb, dict) and bb.get("item_id"):
+                bb_winner_data = bb
+                w_id = bb["item_id"]
+                ids_a_consultar.append(w_id)
+                meta_por_id[w_id] = {
+                    "price": bb.get("price"),
+                    "seller_id": bb.get("seller_id"),
+                    "permalink": construir_url_canonica_meli(w_id, "", catalog_id),
+                }
+        elif res_p is not None:
+            diag.append(f"/products/{catalog_id} -> HTTP {res_p.status_code}")
+
+        if not esta_bloqueado("products_items"):
+            res_pi = http_get_con_reintentos(f"https://api.mercadolibre.com/products/{catalog_id}/items", headers=headers, timeout=8)
+            marcar_bloqueo("products_items", res_pi)
+            if res_pi is not None and res_pi.status_code == 200:
+                for it in (res_pi.json().get("results", []) or [])[:25]:
+                    iid = it.get("item_id") or it.get("id")
+                    if iid and iid not in ids_a_consultar:
+                        ids_a_consultar.append(iid)
+                        meta_por_id[iid] = {
+                            "price": it.get("price"),
+                            "seller_id": it.get("seller_id"),
+                            "permalink": construir_url_canonica_meli(iid, it.get("permalink", ""), catalog_id),
+                        }
+            elif res_pi is not None:
+                diag.append(f"/products/{catalog_id}/items -> HTTP {res_pi.status_code}")
+                if res_pi.status_code == 403:
+                    api_restringida_403 = True
+
+    if not ids_a_consultar and texto_busqueda and not esta_bloqueado("sites_search"):
+        q_s = texto_busqueda.strip()
+        if articulo_gold and articulo_gold.strip().lower() not in q_s.lower():
+            q_s = f"{q_s} {articulo_gold.strip()}"
+        url_search = f"https://api.mercadolibre.com/sites/MLA/search?q={requests.utils.quote(q_s[:100])}&limit=25"
+        res_s = http_get_con_reintentos(url_search, headers=headers, timeout=8)
+        marcar_bloqueo("sites_search", res_s)
+        if res_s is not None and res_s.status_code == 200:
+            for r in (res_s.json().get("results", []) or [])[:25]:
+                iid = r.get("id")
+                if iid and iid not in ids_a_consultar:
+                    ids_a_consultar.append(iid)
+                    inst = r.get("installments") or {}
+                    seller_obj = r.get("seller") or {}
+                    meta_por_id[iid] = {
+                        "price": r.get("price"),
+                        "seller_id": seller_obj.get("id") if isinstance(seller_obj, dict) else r.get("seller_id"),
+                        "permalink": r.get("permalink", ""),
+                        "installments_qty": inst.get("quantity") if isinstance(inst, dict) else None,
+                        "listing_type_id": r.get("listing_type_id", ""),
+                        "title": r.get("title", ""),
+                        "category_id": r.get("category_id", "MLA4765"),
                     }
+        elif res_s is not None:
+            diag.append(f"/sites/MLA/search -> HTTP {res_s.status_code}")
+            if res_s.status_code == 403:
+                api_restringida_403 = True
 
-        res_pi = http_get_con_reintentos(f"https://api.mercadolibre.com/products/{catalog_id}/items", headers=headers, timeout=8)
-        if res_pi is not None:
-            diagnostico.append(f"/products/{catalog_id}/items -> HTTP {res_pi.status_code}")
-            if res_pi.status_code == 200:
-                raw_items = res_pi.json().get("results", []) or []
-                if raw_items:
-                    fuente_datos = f"Catálogo API ({catalog_id})"
+    if item_foco_id and item_foco_id not in ids_a_consultar:
+        ids_a_consultar.insert(0, item_foco_id)
 
-    search_terms: List[str] = []
-    if titulo_gold.strip() and articulo_gold.strip():
-        search_terms.append(f"{titulo_gold.strip()} {articulo_gold.strip()}")
-    if titulo_gold.strip():
-        search_terms.append(titulo_gold.strip())
-        sin_cod = re.sub(r" [A-Z]{1,5}\d{2,6}[A-Z0-9-]* ", "", titulo_gold, flags=re.IGNORECASE)
-        sin_cod = re.sub(r"\s+", " ", sin_cod).strip()
-        if sin_cod and sin_cod not in search_terms:
-            search_terms.append(sin_cod)
-    if articulo_gold.strip():
-        search_terms.append(articulo_gold.strip())
-    if product_title and product_title not in search_terms:
-        search_terms.append(product_title)
-    if clean_val and type_input in ("EAN", "TEXT") and clean_val not in search_terms:
-        search_terms.append(clean_val)
-
-    if not raw_items:
-        for term_search in search_terms:
-            if raw_items:
-                break
-            url_q = f"https://api.mercadolibre.com/sites/MLA/search?q={requests.utils.quote(term_search)}"
-            res_q = http_get_con_reintentos(url_q, headers=headers, timeout=8)
-            if res_q is not None:
-                diagnostico.append(f"/sites/MLA/search (q='{term_search}') -> HTTP {res_q.status_code}")
-                if res_q.status_code == 200:
-                    raw_items = res_q.json().get("results", []) or []
-                    if raw_items:
-                        fuente_datos = f"Búsqueda API ({term_search})"
-
-    # Si la API bloquea (403) la lista de ofertas, probar respaldo HTML/JSON público antes de quedar en un único ítem
-    sin_lista_api = not raw_items
-    parsed_q = extraer_ids_meli_avanzado(query_key)
-
-    if sin_lista_api:
-        q_fallback_txt = " ".join(
-            filter(None, [titulo_gold.strip(), articulo_gold.strip(), product_title, parsed_q.get("texto", "")])
-        ).strip()
-        if not q_fallback_txt and type_input == "TEXT":
-            q_fallback_txt = clean_val
-
-        items_fb, fuente_fb, logs_fb = buscar_competencia_web_fallback(
-            catalog_id=catalog_id,
-            texto_busqueda=q_fallback_txt,
-            url_original=parsed_q.get("url_original", ""),
-        )
-        diagnostico.extend(logs_fb)
-        if items_fb:
-            if buy_box_item:
-                bb_id = str(buy_box_item.get("id", ""))
-                if bb_id and not any(str(x.get("id", "")) == bb_id for x in items_fb):
-                    items_fb.insert(
-                        0,
-                        {
-                            "vendedor_name": resolver_vendedor_nickname_oficial(buy_box_item.get("seller_id"), access_token or ""),
-                            "id": bb_id,
-                            "title": buy_box_item.get("title") or product_title or f"Publicación {bb_id}",
-                            "price": float(buy_box_item.get("price") or 0.0),
-                            "installments_qty": None,
-                            "listing_type_id": "gold_pro",
-                            "stock": int(buy_box_item.get("available_quantity") or 0),
-                            "sold_quantity": int(buy_box_item.get("sold_quantity") or 0),
-                            "permalink": buy_box_item.get("permalink") or construir_url_canonica_meli(bb_id, "", catalog_id),
-                            "category_id": buy_box_item.get("category_id", "MLA4765"),
-                        },
-                    )
-            items_fb.sort(key=lambda x: x["price"])
-            return catalog_id, product_title, items_fb, fuente_fb, diagnostico
-
-    semillas: List[Dict[str, Any]] = []
-    if buy_box_item:
-        semillas.append(buy_box_item)
-    if parsed_q.get("item_id") and not str(parsed_q["item_id"]).startswith("MLAU"):
-        semillas.append({"id": parsed_q["item_id"], "price": 0.0, "permalink": ""})
-    ids_presentes = {str(r.get("item_id") or r.get("id", "")) for r in raw_items}
-    for semilla in semillas:
-        if str(semilla.get("id")) not in ids_presentes:
-            raw_items.append(semilla)
-            ids_presentes.add(str(semilla.get("id")))
-    if sin_lista_api and raw_items:
-        fuente_datos = f"BuyBox / ítem directo — API limitada ({catalog_id or 'sin catálogo'})"
-        diagnostico.append("La API no devolvió la lista completa de ofertas (403) y el respaldo web no extrajo ítems: se muestran solo el ganador de BuyBox y la publicación indicada.")
-
-    list_ids: List[str] = []
-    for r in raw_items[:50]:
-        i_id = r.get("item_id") or r.get("id", "")
-        if i_id and str(i_id).upper().startswith("MLA") and i_id not in list_ids:
-            list_ids.append(i_id)
-
-    detalles_dict: Dict[str, Dict[str, Any]] = {}
-    for i in range(0, len(list_ids), 20):
-        chunk = list_ids[i : i + 20]
+    for i in range(0, len(ids_a_consultar), 20):
+        chunk = ids_a_consultar[i : i + 20]
         res_m = http_get_con_reintentos(f"https://api.mercadolibre.com/items?ids={','.join(chunk)}", headers=headers, timeout=8)
         if res_m is not None and res_m.status_code == 200:
             for entry in res_m.json():
                 if entry.get("code") == 200:
                     b = entry.get("body", {})
+                    iid = b.get("id", "")
+                    meta = meta_por_id.get(iid, {})
                     stk = int(b.get("available_quantity", 0))
                     vars_list = b.get("variations", [])
-                    if vars_list and isinstance(vars_list, list):
-                        stk_vars = sum(int(v.get("available_quantity", 0)) for v in vars_list if isinstance(v, dict))
-                        if stk_vars > 0:
-                            stk = stk_vars
-                    detalles_dict[b.get("id")] = {
-                        "title_real": b.get("title", ""),
-                        "stock_real": stk,
-                        "sold_real": int(b.get("sold_quantity", 0)),
-                        "price_real": float(b.get("price", 0.0)),
-                        "category_real": b.get("category_id", "MLA4765"),
-                        "permalink_real": b.get("permalink", ""),
-                        "seller_id": b.get("seller_id"),
-                    }
+                    if isinstance(vars_list, list) and vars_list:
+                        stk_v = sum(int(v.get("available_quantity", 0)) for v in vars_list if isinstance(v, dict))
+                        if stk_v > 0:
+                            stk = stk_v
+                    price_final = float(b.get("price") or meta.get("price") or 0.0)
+                    if price_final <= 0:
+                        continue
+                    seller_id = b.get("seller_id") or meta.get("seller_id")
+                    vendedor_nom = resolver_vendedor_nickname_oficial(seller_id, access_token)
+                    items_competencia.append(
+                        {
+                            "vendedor_name": vendedor_nom,
+                            "id": iid,
+                            "title": b.get("title") or meta.get("title") or titulo_detectado or f"Publicación {iid}",
+                            "price": price_final,
+                            "installments_qty": meta.get("installments_qty"),
+                            "listing_type_id": b.get("listing_type_id") or meta.get("listing_type_id", ""),
+                            "stock": stk,
+                            "sold_quantity": int(b.get("sold_quantity", 0)),
+                            "permalink": construir_url_canonica_meli(iid, b.get("permalink") or meta.get("permalink", ""), catalog_id),
+                            "category_id": b.get("category_id") or meta.get("category_id", "MLA4765"),
+                        }
+                    )
 
-    items_procesados: List[Dict[str, Any]] = []
-    for r in raw_items[:50]:
-        item_id = r.get("item_id") or r.get("id", "")
-        if not item_id:
-            continue
-
-        det = detalles_dict.get(item_id, {})
-        seller_id = det.get("seller_id")
-        if not seller_id and isinstance(r.get("seller"), dict):
-            seller_id = r.get("seller", {}).get("id")
-        if not seller_id:
-            seller_id = r.get("seller_id")
-
-        nickname = resolver_vendedor_nickname_oficial(seller_id, access_token or "")
-        url_oficial = construir_url_canonica_meli(item_id, det.get("permalink_real") or r.get("permalink", ""), catalog_id)
-        inst = r.get("installments")
-        q_c: Optional[int] = int(inst.get("quantity", 1)) if isinstance(inst, dict) and inst else None
-
-        title_final = det.get("title_real") or r.get("title") or product_title or f"Publicación {item_id}"
-        stock_final = det.get("stock_real", int(r.get("available_quantity", 0)))
-        sold_final = det.get("sold_real", int(r.get("sold_quantity", 0)))
-        price_final = det.get("price_real", float(r.get("price", 0.0)))
-        cat_final = det.get("category_real") or r.get("category_id", "MLA4765")
-
-        if price_final <= 0:
-            continue
-
-        items_procesados.append(
+    if not items_competencia and bb_winner_data and bb_winner_data.get("price"):
+        w_id = bb_winner_data.get("item_id", catalog_id)
+        items_competencia.append(
             {
-                "vendedor_name": nickname,
-                "id": item_id,
-                "title": title_final,
-                "price": price_final,
-                "installments_qty": q_c,
-                "listing_type_id": str(r.get("listing_type_id", "gold_pro")),
-                "stock": stock_final,
-                "sold_quantity": sold_final,
-                "permalink": url_oficial,
-                "category_id": cat_final,
+                "vendedor_name": resolver_vendedor_nickname_oficial(bb_winner_data.get("seller_id"), access_token),
+                "id": w_id,
+                "title": titulo_detectado or f"Ganador BuyBox ({catalog_id})",
+                "price": float(bb_winner_data["price"]),
+                "installments_qty": None,
+                "listing_type_id": "gold_pro",
+                "stock": 0,
+                "sold_quantity": 0,
+                "permalink": construir_url_canonica_meli(w_id, "", catalog_id),
+                "category_id": "MLA4765",
             }
         )
 
-    if not items_procesados:
-        fuente_datos = "sin_resultados_o_bloqueado"
-        diagnostico.append("Sin ofertas desde la API ni desde el respaldo HTML. Revisá el token (solapa 🧪 Diagnóstico API) o probá con otro código.")
+    if not items_competencia:
+        items_web, fuente_web, logs_web = buscar_competencia_web_fallback(
+            catalog_id=catalog_id,
+            texto_busqueda=texto_busqueda,
+            url_original=parsed.get("url_original", ""),
+        )
+        diag.extend(logs_web)
+        if items_web:
+            items_competencia = items_web
+            fuente = fuente_web
+        elif api_restringida_403:
+            fuente = "API limitada (403)"
 
-    items_procesados.sort(key=lambda x: x["price"])
-    return catalog_id, product_title, items_procesados, fuente_datos, diagnostico
+    items_competencia.sort(key=lambda x: x["price"])
+    return catalog_id, titulo_detectado, items_competencia, fuente, diag
+
+
 @ttl_cache(900, is_ok=lambda r: bool(r[0]) or bool(r[1]))
 def analizar_mla_y_mercado(query_mla: str, access_token: str = "") -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
     headers = get_meli_headers(access_token)
@@ -2183,7 +2183,6 @@ MENU_ITEMS = [
 
 tab_activa = int(st.session_state["active_tab"])
 
-# Estilo de la pestaña activa (la clase st-key-<key> la agrega Streamlit al contenedor del botón)
 st.markdown(
     f"""
     <style>
@@ -2681,7 +2680,6 @@ elif tab_activa == 5:
     st.header("🚀 Publicador a Catálogo Definitivo (Extractor Total + Auditor de Margen)")
     st.caption("Cloná una publicación por MLA / MLAU / URL / EAN (esté o no en Lista Gold) y verificá tu margen real antes de publicar.")
 
-    # Valores iniciales para que los widgets existan aunque todavía no se haya extraído nada
     for _k, _v in {
         "pub_family_name_dyn": "",
         "pub_cat_id_dyn": "MLA4765",
@@ -2726,7 +2724,6 @@ elif tab_activa == 5:
         st.write("")
         btn_armar_ficha = st.button("⚡ EXTRAER Y CARGAR", type="primary", key="btn_armar_ficha", **S_BTN)
 
-    # Solo se extrae al apretar el botón para no pisar tus ediciones manuales
     if btn_armar_ficha:
         if not query_builder.strip():
             st.warning("Ingresá un código, URL, EAN o SKU para extraer.")
@@ -3458,7 +3455,6 @@ elif tab_activa == 7:
                     pvp_ref = float(pvg_ganador) if pd.notna(pvg_ganador) else 208000.0
                     df_out.at[idx, "COSTO ENVIO"] = calcular_costo_envio_por_peso_facturable(peso_fact, pvp_ref)
 
-                # Guardado parcial: si la página se recarga a mitad de proceso no se pierde lo ya procesado
                 if (n + 1) % 10 == 0:
                     st.session_state["df_matriz_completada_v196"] = df_out
                     st.session_state["firma_matriz_v196"] = firma_actual
@@ -3759,7 +3755,6 @@ elif tab_activa == 9:
 
         st.dataframe(pd.DataFrame(resumen_diag), hide_index=True, **S_DF)
 
-        # Resumen de capacidades: qué solapas dependen de cada endpoint
         def _estado_endpoint(fragmento: str) -> str:
             filas_f = [r for r in resumen_diag if fragmento in r["Prueba"]]
             if not filas_f:
@@ -3792,6 +3787,7 @@ elif tab_activa == 9:
             with st.expander(f"{nom_c} -> HTTP {code_c}"):
                 st.caption(url_c)
                 st.code(body_c, language="json")
+
 
 
 
