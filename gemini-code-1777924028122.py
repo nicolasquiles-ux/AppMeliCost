@@ -14,7 +14,7 @@ import requests
 import streamlit as st
 from PIL import Image, ImageOps
 
-APP_VERSION = "v198.1"
+APP_VERSION = "v198.2"
 
 st.set_page_config(
     page_title=f"NQ Sales Intelligence Matrix Pro ({APP_VERSION})",
@@ -1366,8 +1366,157 @@ def buscar_publicaciones_similares_por_imagen(
 
 
 # ------------------------------------------------------------------------------
-# MOTOR DE COMPETENCIA (SOLAPAS 1 Y 2) — solo API oficial, sin scraping del sitio
+# MOTOR DE COMPETENCIA (SOLAPAS 1 Y 2) — API oficial + respaldo Web HTML/JSON
 # ------------------------------------------------------------------------------
+def _extraer_items_desde_html_meli(html_text: str, catalog_id: str = "") -> List[Dict[str, Any]]:
+    """Extrae publicaciones y precios básicos desde JSON embebido o enlaces MLA en HTML público."""
+    if not html_text:
+        return []
+
+    encontrados: List[Dict[str, Any]] = []
+    vistos: set[str] = set()
+
+    # 1. Buscar objetos con id MLA... y price en JSON embebido del HTML
+    for m in re.finditer(
+        r'"id"\s*:\s*"(MLA[A-Z]?\d+)"[^}]{0,600}?"price"\s*:\s*(\d+(?:\.\d+)?)',
+        html_text,
+    ):
+        iid = m.group(1).upper()
+        try:
+            price_val = float(m.group(2))
+        except Exception:
+            continue
+        if price_val <= 0 or iid in vistos:
+            continue
+
+        ventana = html_text[max(0, m.start() - 400) : min(len(html_text), m.end() + 600)]
+        title_m = re.search(r'"title"\s*:\s*"([^"]{4,140})"', ventana)
+        seller_m = re.search(r'"nickname"\s*:\s*"([^"]{2,80})"', ventana) or re.search(
+            r'"seller_name"\s*:\s*"([^"]{2,80})"', ventana
+        )
+        stock_m = re.search(r'"available_quantity"\s*:\s*(\d+)', ventana)
+        sold_m = re.search(r'"sold_quantity"\s*:\s*(\d+)', ventana)
+
+        titulo_limpio = (
+            title_m.group(1).encode("utf-8").decode("unicode_escape", errors="ignore")
+            if title_m
+            else f"Publicación {iid}"
+        )
+        vendedor_limpio = (
+            seller_m.group(1).encode("utf-8").decode("unicode_escape", errors="ignore")
+            if seller_m
+            else "Mercado Libre"
+        )
+
+        vistos.add(iid)
+        encontrados.append(
+            {
+                "vendedor_name": vendedor_limpio,
+                "id": iid,
+                "title": titulo_limpio,
+                "price": price_val,
+                "installments_qty": None,
+                "listing_type_id": "gold_pro",
+                "stock": int(stock_m.group(1)) if stock_m else 0,
+                "sold_quantity": int(sold_m.group(1)) if sold_m else 0,
+                "permalink": construir_url_canonica_meli(iid, "", catalog_id),
+                "category_id": "MLA4765",
+            }
+        )
+        if len(encontrados) >= 25:
+            break
+
+    if encontrados:
+        return encontrados
+
+    # 2. Respaldo ligero por enlaces MLA + precios visibles en el HTML
+    for m_link in re.finditer(r'https?://[^"\'\s<>]*?(?:MLA-?\d+|/p/MLAU?\d+)[^"\'\s<>]*', html_text, re.IGNORECASE):
+        url_raw = m_link.group(0).replace("\\u002F", "/")
+        id_m = re.search(r"(MLA-?[A-Z]?\d+)", url_raw, re.IGNORECASE)
+        if not id_m:
+            continue
+        iid = id_m.group(1).upper().replace("-", "")
+        if iid in vistos:
+            continue
+
+        entorno = html_text[max(0, m_link.start() - 250) : min(len(html_text), m_link.end() + 350)]
+        precio_m = re.search(r'(?:aria-label="[^"]*?|\$)\s*([\d\.]{2,12})(?:,(\d{1,2}))?', entorno)
+        if not precio_m:
+            continue
+
+        entero = precio_m.group(1).replace(".", "")
+        dec = precio_m.group(2) or "0"
+        try:
+            price_val = float(f"{entero}.{dec}")
+        except Exception:
+            continue
+        if price_val <= 100:
+            continue
+
+        vistos.add(iid)
+        encontrados.append(
+            {
+                "vendedor_name": "Mercado Libre",
+                "id": iid,
+                "title": f"Publicación {iid}",
+                "price": price_val,
+                "installments_qty": None,
+                "listing_type_id": "gold_pro",
+                "stock": 0,
+                "sold_quantity": 0,
+                "permalink": url_raw if url_raw.startswith("http") else construir_url_canonica_meli(iid, "", catalog_id),
+                "category_id": "MLA4765",
+            }
+        )
+        if len(encontrados) >= 20:
+            break
+
+    return encontrados
+
+
+def buscar_competencia_web_fallback(
+    catalog_id: str = "",
+    texto_busqueda: str = "",
+    url_original: str = "",
+) -> Tuple[List[Dict[str, Any]], str, List[str]]:
+    """Intenta recuperar publicaciones desde páginas públicas de catálogo o listado."""
+    logs: List[str] = []
+    urls_a_probar: List[str] = []
+
+    if url_original.startswith("http"):
+        urls_a_probar.append(url_original)
+    if catalog_id:
+        urls_a_probar.append(f"https://www.mercadolibre.com.ar/p/{catalog_id}/s")
+        urls_a_probar.append(f"https://www.mercadolibre.com.ar/p/{catalog_id}")
+    if texto_busqueda and len(texto_busqueda.strip()) >= 3:
+        slug = re.sub(r"[^a-z0-9]+", "-", texto_busqueda.lower().strip()).strip("-")
+        if slug:
+            urls_a_probar.append(f"https://listado.mercadolibre.com.ar/{slug}")
+
+    headers_html = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        ),
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "es-AR,es;q=0.9",
+    }
+
+    for u in urls_a_probar[:3]:
+        try:
+            r = requests.get(u, headers=headers_html, timeout=8)
+            logs.append(f"Fallback HTML {u} -> HTTP {r.status_code}")
+            if r.status_code == 200 and r.text:
+                items_html = _extraer_items_desde_html_meli(r.text, catalog_id=catalog_id)
+                if items_html:
+                    logs.append(f"Fallback HTML extrajo {len(items_html)} publicaciones desde {u}")
+                    return items_html, f"Respaldo Web HTML ({u})", logs
+        except Exception as e:
+            logs.append(f"Fallback HTML error en {u}: {e}")
+
+    return [], "", logs
+
+
 @ttl_cache(900, is_ok=lambda r: bool(r[2]))
 def buscar_competencia_integral_ean(
     query_key: str,
@@ -1484,10 +1633,45 @@ def buscar_competencia_integral_ean(
                     if raw_items:
                         fuente_datos = f"Búsqueda API ({term_search})"
 
-    # FIX v198: si la API bloquea (403) la lista de ofertas, igual se incluyen el ganador de BuyBox
-    # y la publicación indicada por el usuario (se completan con /items?ids=).
+    # Si la API bloquea (403) la lista de ofertas, probar respaldo HTML/JSON público antes de quedar en un único ítem
     sin_lista_api = not raw_items
     parsed_q = extraer_ids_meli_avanzado(query_key)
+
+    if sin_lista_api:
+        q_fallback_txt = " ".join(
+            filter(None, [titulo_gold.strip(), articulo_gold.strip(), product_title, parsed_q.get("texto", "")])
+        ).strip()
+        if not q_fallback_txt and type_input == "TEXT":
+            q_fallback_txt = clean_val
+
+        items_fb, fuente_fb, logs_fb = buscar_competencia_web_fallback(
+            catalog_id=catalog_id,
+            texto_busqueda=q_fallback_txt,
+            url_original=parsed_q.get("url_original", ""),
+        )
+        diagnostico.extend(logs_fb)
+        if items_fb:
+            if buy_box_item:
+                bb_id = str(buy_box_item.get("id", ""))
+                if bb_id and not any(str(x.get("id", "")) == bb_id for x in items_fb):
+                    items_fb.insert(
+                        0,
+                        {
+                            "vendedor_name": resolver_vendedor_nickname_oficial(buy_box_item.get("seller_id"), access_token or ""),
+                            "id": bb_id,
+                            "title": buy_box_item.get("title") or product_title or f"Publicación {bb_id}",
+                            "price": float(buy_box_item.get("price") or 0.0),
+                            "installments_qty": None,
+                            "listing_type_id": "gold_pro",
+                            "stock": int(buy_box_item.get("available_quantity") or 0),
+                            "sold_quantity": int(buy_box_item.get("sold_quantity") or 0),
+                            "permalink": buy_box_item.get("permalink") or construir_url_canonica_meli(bb_id, "", catalog_id),
+                            "category_id": buy_box_item.get("category_id", "MLA4765"),
+                        },
+                    )
+            items_fb.sort(key=lambda x: x["price"])
+            return catalog_id, product_title, items_fb, fuente_fb, diagnostico
+
     semillas: List[Dict[str, Any]] = []
     if buy_box_item:
         semillas.append(buy_box_item)
@@ -1500,7 +1684,7 @@ def buscar_competencia_integral_ean(
             ids_presentes.add(str(semilla.get("id")))
     if sin_lista_api and raw_items:
         fuente_datos = f"BuyBox / ítem directo — API limitada ({catalog_id or 'sin catálogo'})"
-        diagnostico.append("La API no devolvió la lista completa de ofertas (403): se muestran solo el ganador de BuyBox y la publicación indicada.")
+        diagnostico.append("La API no devolvió la lista completa de ofertas (403) y el respaldo web no extrajo ítems: se muestran solo el ganador de BuyBox y la publicación indicada.")
 
     list_ids: List[str] = []
     for r in raw_items[:50]:
@@ -1576,12 +1760,10 @@ def buscar_competencia_integral_ean(
 
     if not items_procesados:
         fuente_datos = "sin_resultados_o_bloqueado"
-        diagnostico.append("Sin ofertas desde la API. Revisá el token (solapa 🧪 Diagnóstico API) o probá con otro código.")
+        diagnostico.append("Sin ofertas desde la API ni desde el respaldo HTML. Revisá el token (solapa 🧪 Diagnóstico API) o probá con otro código.")
 
     items_procesados.sort(key=lambda x: x["price"])
     return catalog_id, product_title, items_procesados, fuente_datos, diagnostico
-
-
 @ttl_cache(900, is_ok=lambda r: bool(r[0]) or bool(r[1]))
 def analizar_mla_y_mercado(query_mla: str, access_token: str = "") -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
     headers = get_meli_headers(access_token)
@@ -2285,7 +2467,7 @@ elif tab_activa == 1:
             st.caption(f"Catálogo detectado: `{cat_id_m or 'S/D'}` — {title_m or desc_m} | Fuente: `{fuente_m}`")
         if "API limitada" in str(fuente_m):
             st.warning(
-                "⚠️ Mercado Libre está bloqueando (403) la lista completa de competidores para tu aplicación. "
+                "⚠️ Mercado Libre está bloqueando (403) la lista completa de competidores para tu aplicación y el respaldo web no pudo extraer más ítems. "
                 "Solo se muestran el ganador de BuyBox y la publicación indicada. Revisá el estado de tu app en el panel de desarrolladores "
                 "y corré la solapa 🧪 Diagnóstico API."
             )
@@ -2330,7 +2512,7 @@ elif tab_activa == 1:
             )
             st.link_button("🌐 Abrir listado directamente en Mercado Libre", url_directa_meli)
             if diag_m:
-                with st.expander("🔍 Diagnóstico de consulta (API)", expanded=True):
+                with st.expander("🔍 Diagnóstico de consulta (API / Web)", expanded=True):
                     for linea_d in diag_m:
                         st.write(f"- {linea_d}")
 
@@ -2358,8 +2540,8 @@ elif tab_activa == 2:
 
         if len(items_mercado) <= 1:
             st.info(
-                "ℹ️ Se encontraron pocos competidores. Si en 🧪 Diagnóstico API la búsqueda abierta o las ofertas de catálogo dan 403, "
-                "Mercado Libre está limitando la lista completa para tu app: solo se ve el ganador de BuyBox."
+                "ℹ️ Se encontraron pocos competidores. Si en 🧪 Diagnóstico API la búsqueda abierta o las ofertas de catálogo dan 403 "
+                "y el respaldo web tampoco devolvió ítems, Mercado Libre está limitando el acceso desde este entorno."
             )
 
         if item_foco:
@@ -2544,7 +2726,7 @@ elif tab_activa == 5:
         st.write("")
         btn_armar_ficha = st.button("⚡ EXTRAER Y CARGAR", type="primary", key="btn_armar_ficha", **S_BTN)
 
-    # FIX v197: solo se extrae al apretar el botón (antes se re-extraía solo y pisaba tus ediciones manuales)
+    # Solo se extrae al apretar el botón para no pisar tus ediciones manuales
     if btn_armar_ficha:
         if not query_builder.strip():
             st.warning("Ingresá un código, URL, EAN o SKU para extraer.")
@@ -3059,7 +3241,6 @@ elif tab_activa == 6:
                     with c_ed2:
                         st.metric("Piso Mínimo Seguro (Break-Even)", f"${matched_row['Piso Mínimo ($)']:,.2f}")
                     with c_ed3:
-                        # FIX v197: antes min_value=piso rompía la solapa cuando el precio actual estaba bajo el piso
                         nuevo_precio_input = st.number_input(
                             "Nuevo Precio ($)",
                             min_value=0.0,
@@ -3188,7 +3369,7 @@ elif tab_activa == 7:
                 vendedor_ganador = ""
                 tipo_envio = ""
                 estado_fila = "SIN_DATOS"
-                estado_api = "SIN_CONSULTA"  # FIX v197: antes podía quedar sin definir si la fila no tenía EAN ni descripción
+                estado_api = "SIN_CONSULTA"
                 ofertas: List[Dict[str, Any]] = []
                 buybox: Optional[Dict[str, Any]] = None
 
@@ -3611,3 +3792,6 @@ elif tab_activa == 9:
             with st.expander(f"{nom_c} -> HTTP {code_c}"):
                 st.caption(url_c)
                 st.code(body_c, language="json")
+
+
+
