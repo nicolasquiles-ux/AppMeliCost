@@ -14,7 +14,7 @@ import requests
 import streamlit as st
 from PIL import Image, ImageOps
 
-APP_VERSION = "v198.0"
+APP_VERSION = "v198.1"
 
 st.set_page_config(
     page_title=f"NQ Sales Intelligence Matrix Pro ({APP_VERSION})",
@@ -3429,6 +3429,61 @@ elif tab_activa == 9:
         "Cómo leer el resultado: `/users/me` 200 = token válido; 401 = token vencido o inválido; "
         "`/sites/MLA/search` 403 con `/products/search` 200 = la búsqueda abierta está restringida para tu app."
     )
+
+    with st.expander("🔐 Chequeo de permisos y estado de la app (recomendado ante un 403)", expanded=False):
+        st.caption(
+            "Verifica el token, los permisos (scopes) que otorgó el usuario, el estado de la aplicación en Mercado Libre y la IP de salida "
+            "de este servidor (útil si tu app tiene lista blanca de IPs)."
+        )
+        if st.button("🔐 CHEQUEAR APP Y PERMISOS", key="btn_diag_app", **S_BTN):
+            tok_app = st.session_state["access_token"].strip()
+            if not tok_app:
+                st.warning("Conectá primero tu cuenta (Access Token) en la barra lateral.")
+            else:
+                hdrs_app = get_meli_headers(tok_app)
+                pruebas_app: List[Tuple[str, str]] = [("Perfil (/users/me)", "https://api.mercadolibre.com/users/me")]
+                uid_app = ""
+                r_me = http_get_con_reintentos("https://api.mercadolibre.com/users/me", headers=hdrs_app, timeout=8, max_reintentos=0)
+                if r_me is not None and r_me.status_code == 200:
+                    j_me = r_me.json()
+                    uid_app = str(j_me.get("id", ""))
+                    st_user = j_me.get("status") if isinstance(j_me.get("status"), dict) else {}
+                    st.write(
+                        f"**Usuario:** {j_me.get('nickname', '?')} (ID {uid_app}) · tipo: `{j_me.get('user_type', 's/d')}` · "
+                        f"estado en el sitio: `{st_user.get('site_status', 's/d')}`"
+                    )
+                    st.caption("El token debe ser del usuario administrador de la cuenta (no de un colaborador/operador).")
+                if uid_app:
+                    pruebas_app.append((f"Permisos otorgados (/users/{uid_app}/applications)", f"https://api.mercadolibre.com/users/{uid_app}/applications"))
+                pruebas_app.append((f"Estado de la aplicación (/applications/{CLIENT_ID})", f"https://api.mercadolibre.com/applications/{CLIENT_ID}"))
+                if uid_app:
+                    pruebas_app.append((f"Mis publicaciones (/users/{uid_app}/items/search)", f"https://api.mercadolibre.com/users/{uid_app}/items/search?limit=1"))
+
+                filas_app: List[Dict[str, Any]] = []
+                crudos_app: List[Tuple[str, int, str]] = []
+                for nom_a, url_a in pruebas_app:
+                    r_a = http_get_con_reintentos(url_a, headers=hdrs_app, timeout=8, max_reintentos=0)
+                    cod_a = r_a.status_code if r_a is not None else 0
+                    filas_app.append({"Prueba": nom_a, "HTTP": cod_a, "Lectura": "✅ OK" if cod_a == 200 else ("🔴 Bloqueado / sin permiso" if cod_a in (401, 403) else "⚠️ Revisar")})
+                    crudos_app.append((nom_a, cod_a, (r_a.text if r_a is not None else "sin respuesta")[:2500]))
+                st.dataframe(pd.DataFrame(filas_app), hide_index=True, **S_DF)
+                for nom_a, cod_a, body_a in crudos_app:
+                    with st.expander(f"{nom_a} -> HTTP {cod_a}"):
+                        st.code(body_a, language="json")
+
+                try:
+                    ip_salida = requests.get("https://api.ipify.org", timeout=5).text.strip()
+                    st.info(
+                        f"🌐 IP de salida de este servidor: `{ip_salida}`. Si tu app en Mercado Libre usa lista blanca de IPs, esta debe estar permitida. "
+                        "En Streamlit Cloud la IP puede cambiar entre reinicios."
+                    )
+                except Exception:
+                    st.caption("No se pudo obtener la IP de salida del servidor.")
+
+                st.markdown(
+                    "**Cómo leerlo:** si `/users/me` da 200 pero `/applications/...` o `/users/.../applications` dan 403, falta permiso o la app está limitada. "
+                    "Si todo da 200 y la búsqueda abierta sigue en 403, la restricción la aplica Mercado Libre a ese recurso: consultá a soporte de API con el texto del error."
+                )
 
     c_d1, c_d2 = st.columns([3, 1])
     with c_d1:
