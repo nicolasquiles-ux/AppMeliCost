@@ -14,7 +14,7 @@ import requests
 import streamlit as st
 from PIL import Image, ImageOps
 
-APP_VERSION = "v197.0"
+APP_VERSION = "v198.0"
 
 st.set_page_config(
     page_title=f"NQ Sales Intelligence Matrix Pro ({APP_VERSION})",
@@ -275,6 +275,17 @@ def ttl_cache(ttl: int, is_ok: Any = None) -> Any:
 def limpiar_todas_las_cachés() -> None:
     st.cache_data.clear()
     _cache_store().clear()
+    st.session_state.pop("api_bloqueos", None)
+
+
+def esta_bloqueado(nombre: str) -> bool:
+    """True si ya recibimos un 403 en ese endpoint: evita repetir llamadas inútiles fila tras fila."""
+    return bool(st.session_state.get("api_bloqueos", {}).get(nombre))
+
+
+def marcar_bloqueo(nombre: str, resp: Optional[requests.Response]) -> None:
+    if resp is not None and resp.status_code == 403:
+        st.session_state.setdefault("api_bloqueos", {})[nombre] = True
 
 
 # ------------------------------------------------------------------------------
@@ -853,14 +864,31 @@ def extraer_ids_meli_avanzado(input_raw: str) -> Dict[str, str]:
         "ean": "",
         "url_original": raw if raw.startswith("http") else "",
         "raw": raw,
+        "texto": "",
     }
+
+    # Si pegaron una URL, el título del slug sirve como texto de búsqueda (no la URL completa)
+    if raw.startswith("http"):
+        try:
+            ruta = re.sub(r"^https?://[^/]+/", "", raw.split("?")[0].split("#")[0])
+            slug = ruta.split("/p/")[0].split("/up/")[0]
+            slug = re.sub(r"MLA-?[A-Z]?\d+", " ", slug, flags=re.IGNORECASE)
+            slug = re.sub(r"[-_/]+", " ", slug).strip()
+            res["texto"] = slug if len(slug) >= 4 else ""
+        except Exception:
+            res["texto"] = ""
 
     cat_match = re.search(r"/p/(MLA[A-Z]?\d+)", raw, re.IGNORECASE)
     if cat_match:
         res["catalog_id"] = cat_match.group(1).upper()
         res["tipo"] = "MELI_URL_OR_ID"
 
-    item_match = re.search(r"(?:item_id=|wid=|/up/|/)(MLA-?[A-Z]?\d+)", raw, re.IGNORECASE)
+    # FIX v198: el ítem real viene en pdp_filters=item_id:MLA... o wid=...; "/p/MLA..." es el catálogo, no un ítem
+    item_match = re.search(r"(?:item_id(?:=|:)|wid=|/up/)(MLA-?[A-Z]?\d+)", raw, re.IGNORECASE)
+    if not item_match:
+        item_match = re.search(r"articulo\.mercadolibre\.com\.ar/(MLA-?\d+)", raw, re.IGNORECASE)
+    if not item_match and not res["catalog_id"]:
+        item_match = re.search(r"/(MLA-?[A-Z]?\d+)", raw, re.IGNORECASE)
     if item_match:
         clean_it = item_match.group(1).upper().replace("-", "")
         res["item_id"] = clean_it
@@ -904,7 +932,7 @@ def extraer_id_catalogo_o_ean_input(input_raw: str) -> Tuple[str, str]:
         return "ITEM_ID", parsed["item_id"]
     if parsed["tipo"] == "EAN":
         return "EAN", parsed["ean"]
-    return "TEXT", parsed["raw"]
+    return "TEXT", (parsed.get("texto") or parsed["raw"])
 
 
 def construir_url_canonica_meli(raw_id: str, permalink_api: str = "", catalog_id: str = "") -> str:
@@ -1053,8 +1081,9 @@ def consultar_ofertas_ean_para_matriz(
                 if p_results:
                     catalog_id = p_results[0].get("id", "")
 
-    if catalog_id:
+    if catalog_id and not esta_bloqueado("products_items"):
         res_pi = http_get_con_reintentos(f"https://api.mercadolibre.com/products/{catalog_id}/items", headers=headers, timeout=8, max_reintentos=1)
+        marcar_bloqueo("products_items", res_pi)
         if res_pi is not None and res_pi.status_code == 200:
             raw_items = res_pi.json().get("results", []) or []
             if raw_items:
@@ -1072,8 +1101,9 @@ def consultar_ofertas_ean_para_matriz(
             pq_res = res_pq.json().get("results", []) or []
             if pq_res:
                 cat_alt = pq_res[0].get("id", "")
-                if cat_alt:
+                if cat_alt and not esta_bloqueado("products_items"):
                     res_pi2 = http_get_con_reintentos(f"https://api.mercadolibre.com/products/{cat_alt}/items", headers=headers, timeout=8, max_reintentos=1)
+                    marcar_bloqueo("products_items", res_pi2)
                     if res_pi2 is not None and res_pi2.status_code == 200:
                         raw_items = res_pi2.json().get("results", []) or []
                         if raw_items:
@@ -1082,13 +1112,14 @@ def consultar_ofertas_ean_para_matriz(
 
     if not raw_items:
         q_term = ean_limpio or descripcion.strip()
-        if q_term:
+        if q_term and not esta_bloqueado("sites_search"):
             res_q = http_get_con_reintentos(
                 f"https://api.mercadolibre.com/sites/MLA/search?q={requests.utils.quote(q_term)}",
                 headers=headers,
                 timeout=8,
                 max_reintentos=1,
             )
+            marcar_bloqueo("sites_search", res_q)
             if res_q is not None:
                 if res_q.status_code == 200:
                     raw_items = res_q.json().get("results", []) or []
@@ -1453,9 +1484,23 @@ def buscar_competencia_integral_ean(
                     if raw_items:
                         fuente_datos = f"Búsqueda API ({term_search})"
 
-    if not raw_items and buy_box_item:
-        raw_items = [buy_box_item]
-        fuente_datos = f"BuyBox Catálogo ({catalog_id})"
+    # FIX v198: si la API bloquea (403) la lista de ofertas, igual se incluyen el ganador de BuyBox
+    # y la publicación indicada por el usuario (se completan con /items?ids=).
+    sin_lista_api = not raw_items
+    parsed_q = extraer_ids_meli_avanzado(query_key)
+    semillas: List[Dict[str, Any]] = []
+    if buy_box_item:
+        semillas.append(buy_box_item)
+    if parsed_q.get("item_id") and not str(parsed_q["item_id"]).startswith("MLAU"):
+        semillas.append({"id": parsed_q["item_id"], "price": 0.0, "permalink": ""})
+    ids_presentes = {str(r.get("item_id") or r.get("id", "")) for r in raw_items}
+    for semilla in semillas:
+        if str(semilla.get("id")) not in ids_presentes:
+            raw_items.append(semilla)
+            ids_presentes.add(str(semilla.get("id")))
+    if sin_lista_api and raw_items:
+        fuente_datos = f"BuyBox / ítem directo — API limitada ({catalog_id or 'sin catálogo'})"
+        diagnostico.append("La API no devolvió la lista completa de ofertas (403): se muestran solo el ganador de BuyBox y la publicación indicada.")
 
     list_ids: List[str] = []
     for r in raw_items[:50]:
@@ -1569,7 +1614,7 @@ def analizar_mla_y_mercado(query_mla: str, access_token: str = "") -> Tuple[Opti
             }
             break
 
-    q_busq = catalog_id or (item_foco["title"] if item_foco else parsed["raw"])
+    q_busq = catalog_id or (item_foco["title"] if item_foco else (parsed.get("texto") or parsed["raw"]))
     _, _, items_mercado, _, _ = buscar_competencia_integral_ean(
         q_busq,
         access_token=access_token,
@@ -1806,6 +1851,7 @@ with st.sidebar:
     if manual_token != st.session_state["access_token"]:
         st.session_state["access_token"] = manual_token.strip()
         st.session_state.pop("token_check", None)
+        st.session_state.pop("api_bloqueos", None)
         st.session_state["user_info"] = obtener_perfil_meli(st.session_state["access_token"])
         st.session_state["tarifas_consultadas"] = False
         st.rerun()
@@ -1831,6 +1877,7 @@ with st.sidebar:
 
     if st.session_state["access_token"]:
         if st.button("🔄 Revalidar token", key="btn_revalidar"):
+            st.session_state.pop("api_bloqueos", None)
             validar_estado_token(forzar=True)
             st.rerun()
         if st.button("Desconectar MeLi", key="btn_desconectar"):
@@ -2236,6 +2283,12 @@ elif tab_activa == 1:
 
         if cat_id_m or title_m:
             st.caption(f"Catálogo detectado: `{cat_id_m or 'S/D'}` — {title_m or desc_m} | Fuente: `{fuente_m}`")
+        if "API limitada" in str(fuente_m):
+            st.warning(
+                "⚠️ Mercado Libre está bloqueando (403) la lista completa de competidores para tu aplicación. "
+                "Solo se muestran el ganador de BuyBox y la publicación indicada. Revisá el estado de tu app en el panel de desarrolladores "
+                "y corré la solapa 🧪 Diagnóstico API."
+            )
 
         if items_m:
             df_comp_m = pd.DataFrame(items_m).sort_values(by="price", ascending=True).reset_index(drop=True)
@@ -2302,6 +2355,12 @@ elif tab_activa == 2:
     if query_mla_mkt and query_mla_mkt.strip():
         with st.spinner("Consultando API de Mercado Libre y analizando métricas..."):
             item_foco, items_mercado = analizar_mla_y_mercado(query_mla_mkt.strip(), st.session_state["access_token"])
+
+        if len(items_mercado) <= 1:
+            st.info(
+                "ℹ️ Se encontraron pocos competidores. Si en 🧪 Diagnóstico API la búsqueda abierta o las ofertas de catálogo dan 403, "
+                "Mercado Libre está limitando la lista completa para tu app: solo se ve el ganador de BuyBox."
+            )
 
         if item_foco:
             cat_nombre_foco = obtener_nombre_categoria_meli(item_foco["category_id"])
@@ -3153,7 +3212,10 @@ elif tab_activa == 7:
                         pvp_6 = calcular_pvp_en_cuotas(pvg_ganador, 6, ofertas_calc)
                         pvp_9 = calcular_pvp_en_cuotas(pvg_ganador, 9, ofertas_calc)
                         pvp_12 = calcular_pvp_en_cuotas(pvg_ganador, 12, ofertas_calc)
-                        estado_fila = estado_api + (" +BUYBOX" if buybox else "")
+                        if buybox and not ofertas:
+                            estado_fila = "BUYBOX_CATALOGO (sin lista de ofertas)"
+                        else:
+                            estado_fila = estado_api + (" +BUYBOX" if buybox else "")
                         resumen_c["api_ok"] += 1
 
                 if pd.isna(pvg_ganador):
@@ -3379,6 +3441,7 @@ elif tab_activa == 9:
         tok_diag = st.session_state["access_token"].strip()
         hdrs_diag = get_meli_headers(tok_diag)
         parsed_d = extraer_ids_meli_avanzado(q_diag.strip())
+        texto_d = parsed_d.get("texto") or parsed_d["raw"]
 
         pruebas: List[Tuple[str, str]] = [("Perfil Usuario (/users/me)", "https://api.mercadolibre.com/users/me")]
         if parsed_d["tipo"] == "EAN":
@@ -3391,23 +3454,25 @@ elif tab_activa == 9:
         pruebas.append(
             (
                 "Catálogo por texto (/products/search?q=)",
-                f"https://api.mercadolibre.com/products/search?status=active&site_id=MLA&q={requests.utils.quote(parsed_d['raw'])}",
+                f"https://api.mercadolibre.com/products/search?status=active&site_id=MLA&q={requests.utils.quote(texto_d)}",
             )
         )
         pruebas.append(
             (
                 "Búsqueda abierta (/sites/MLA/search)",
-                f"https://api.mercadolibre.com/sites/MLA/search?q={requests.utils.quote(parsed_d['raw'])}&limit=5",
+                f"https://api.mercadolibre.com/sites/MLA/search?q={requests.utils.quote(texto_d)}&limit=5",
             )
         )
         if parsed_d["item_id"]:
             pruebas.append((f"Ítem directo (/items/{parsed_d['item_id']})", f"https://api.mercadolibre.com/items/{parsed_d['item_id']}"))
+            pruebas.append((f"Ítems múltiples (/items?ids={parsed_d['item_id']})", f"https://api.mercadolibre.com/items?ids={parsed_d['item_id']}"))
 
         resumen_diag: List[Dict[str, Any]] = []
         respuestas_crudas: List[Tuple[str, str, int, str]] = []
 
         with st.spinner("Consultando endpoints de Mercado Libre..."):
             catalog_detectado = parsed_d.get("catalog_id", "")
+            bb_item_diag = ""
             for nombre_p, url_p in pruebas:
                 t0 = time.time()
                 r_p = http_get_con_reintentos(url_p, headers=hdrs_diag, timeout=8, max_reintentos=1)
@@ -3440,8 +3505,52 @@ elif tab_activa == 9:
                     if r_sub is not None:
                         resumen_diag.append({"Prueba": sub_nombre, "HTTP": r_sub.status_code, "Tiempo (ms)": ms, "Resultados": "-", "URL": sub_url})
                         respuestas_crudas.append((sub_nombre, sub_url, r_sub.status_code, (r_sub.text or "")[:4000]))
+                        if "Ficha Catálogo" in sub_nombre and r_sub.status_code == 200:
+                            try:
+                                bb_item_diag = str(((r_sub.json() or {}).get("buy_box_winner") or {}).get("item_id") or "")
+                            except Exception:
+                                bb_item_diag = ""
+
+            if bb_item_diag:
+                t0 = time.time()
+                url_bb = f"https://api.mercadolibre.com/items/{bb_item_diag}"
+                r_bb = http_get_con_reintentos(url_bb, headers=hdrs_diag, timeout=8, max_reintentos=1)
+                ms = int((time.time() - t0) * 1000)
+                if r_bb is not None:
+                    nom_bb = f"Ítem ganador BuyBox (/items/{bb_item_diag})"
+                    resumen_diag.append({"Prueba": nom_bb, "HTTP": r_bb.status_code, "Tiempo (ms)": ms, "Resultados": "-", "URL": url_bb})
+                    respuestas_crudas.append((nom_bb, url_bb, r_bb.status_code, (r_bb.text or "")[:4000]))
 
         st.dataframe(pd.DataFrame(resumen_diag), hide_index=True, **S_DF)
+
+        # Resumen de capacidades: qué solapas dependen de cada endpoint
+        def _estado_endpoint(fragmento: str) -> str:
+            filas_f = [r for r in resumen_diag if fragmento in r["Prueba"]]
+            if not filas_f:
+                return "➖ No probado"
+            if any(r["HTTP"] == 200 for r in filas_f):
+                return "✅ Funciona"
+            codigos = ", ".join(sorted({str(r["HTTP"]) for r in filas_f}))
+            return f"❌ HTTP {codigos}"
+
+        df_caps = pd.DataFrame(
+            [
+                {"Capacidad": "Token / perfil", "Endpoint": "/users/me", "Estado": _estado_endpoint("/users/me"), "Solapas afectadas": "Todas"},
+                {"Capacidad": "Ficha de catálogo + ganador BuyBox", "Endpoint": "/products/{id}", "Estado": _estado_endpoint("Ficha Catálogo"), "Solapas afectadas": "1, 2, 5, 7, 8"},
+                {"Capacidad": "Búsqueda de catálogo (EAN / texto)", "Endpoint": "/products/search", "Estado": _estado_endpoint("/products/search"), "Solapas afectadas": "1, 2, 5, 7, 8"},
+                {"Capacidad": "Ítem de un competidor (ventas, stock)", "Endpoint": "/items/{id}", "Estado": _estado_endpoint("Ítem ganador BuyBox") if any("Ítem ganador" in r["Prueba"] for r in resumen_diag) else _estado_endpoint("Ítem directo"), "Solapas afectadas": "1, 2"},
+                {"Capacidad": "Lista de ofertas del catálogo", "Endpoint": "/products/{id}/items", "Estado": _estado_endpoint("Ítems Catálogo"), "Solapas afectadas": "1, 2, 7"},
+                {"Capacidad": "Búsqueda abierta de competidores", "Endpoint": "/sites/MLA/search", "Estado": _estado_endpoint("Búsqueda abierta"), "Solapas afectadas": "1, 2, 7, 8"},
+            ]
+        )
+        st.subheader("🧭 Qué funciona y qué no con tu app")
+        st.dataframe(df_caps, hide_index=True, **S_DF)
+        if any("❌" in e for e in df_caps["Estado"]):
+            st.warning(
+                "Los endpoints en ❌ responden 403/404 para tu app. Con un 403 `forbidden` sin detalle, el bloqueo lo aplica Mercado Libre: "
+                "revisá el estado y los permisos de la aplicación en el panel de desarrolladores o consultá a su soporte de API. "
+                "Mientras tanto la app usa el ganador de BuyBox y los datos que sí responden."
+            )
 
         for nom_c, url_c, code_c, body_c in respuestas_crudas:
             with st.expander(f"{nom_c} -> HTTP {code_c}"):
