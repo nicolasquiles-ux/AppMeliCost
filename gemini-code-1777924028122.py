@@ -1019,6 +1019,8 @@ def construir_tabla_datos_disponibles(
         })
 
     return pd.DataFrame(filas)
+
+
 # ------------------------------------------------------------------------------
 # COTIZADOR MASIVO DE MATRIZ (.XLSX) & COMPARADOR POR IMAGEN SIMILAR
 # ------------------------------------------------------------------------------
@@ -3861,5 +3863,3 @@ elif tab_activa == 9:
             with st.expander(f"{nom_c} -> HTTP {code_c}"):
                 st.caption(url_c)
                 st.code(body_c, language="json")
-
-
